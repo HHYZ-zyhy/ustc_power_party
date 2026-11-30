@@ -3,6 +3,8 @@ extends SceneTree
 # 布局截图工具：依次截取选卡 / 战斗 / 选中骰 / 曜彩弹窗 / 效果显示 / 战绩页六张
 # godot --path . -s res://tests/shot.gd
 
+const UiDriver = preload("res://tests/ui_driver.gd")
+
 func _init() -> void:
 	# 输出目录 = 工程根上一级的 _frames/（随工程位置推导，勿写死盘符路径；
 	# 目录被清理时自动重建，避免截图散落/失败）
@@ -77,24 +79,23 @@ func _init() -> void:
 	root.get_texture().get_image().save_png(frames_dir + "shot_summary.png")
 	quit(0)
 
-# 等到人类首个可操作阶段（进攻或防御）；不替人类确认，保留真实可操作界面用于截图
-func _wait_human_phase(ui: Node) -> void:
+# 快进到条件满足/超时；time_scale 只加速等待，规则与真实对局一致
+func _fast_forward(ui: Node, done: Callable, max_frames: int) -> void:
 	Engine.time_scale = 10.0
 	var frame := 0
-	while frame < 12000 and not ui.summary_view.visible:
+	while frame < max_frames and not ui.summary_view.visible:
 		await process_frame
 		frame += 1
-		if ui.battle.winner >= 0 or ui._human_active:
+		if done.call():
 			break
 	Engine.time_scale = 1.0
 
+# 等到人类首个可操作阶段（进攻或防御）；不替人类确认，保留真实可操作界面用于截图
+func _wait_human_phase(ui: Node) -> void:
+	await _fast_forward(ui, func() -> bool: return ui.battle.winner >= 0 or ui._human_active, 12000)
+
 func _wait_summary(ui: Node) -> void:
-	Engine.time_scale = 10.0
-	var frame := 0
-	while frame < 60000 and not ui.summary_view.visible:
-		await process_frame
-		frame += 1
-	Engine.time_scale = 1.0
+	await _fast_forward(ui, func() -> bool: return false, 60000)
 
 # 快进完整对局到战绩页：time_scale 只加速演出/等待，规则与真实对局一致
 func _play_to_summary(ui: Node) -> bool:
@@ -103,28 +104,6 @@ func _play_to_summary(ui: Node) -> bool:
 	while not ui.summary_view.visible and frame < 60000:
 		await process_frame
 		frame += 1
-		if ui.battle.winner >= 0 or not ui._human_active:
-			continue
-		if ui._phase != "" and not ui.battle.players[0].yc_rolled \
-				and ui.battle.yaocai_usable(0, ui._phase) and frame % 5 == 2:
-			ui._on_yc()
-			ui._on_yc_use()
-		elif ui._phase == "attack" and ui.battle.rerolls_left(0) > 0 \
-				and frame % 5 == 0 and ui._sel.is_empty():
-			ui._sel.append(ui.battle.players[0].dice[0])
-			ui._on_reroll()
-		else:
-			_fill_and_confirm(ui)
+		UiDriver.click(ui, frame)
 	Engine.time_scale = 1.0
 	return ui.summary_view.visible
-
-# 截图工具用：按当前需选数选满前 N 颗并确认（不绕过规则校验）
-func _fill_and_confirm(ui: Node) -> void:
-	ui._sel.clear()
-	var dice: Array = ui.battle.players[0].dice
-	if ui._need > 0:
-		for i in range(mini(ui._need, dice.size())):
-			ui._sel.append(dice[i])
-	elif dice.size() > 0:
-		ui._sel.append(dice[0])
-	ui._on_confirm()

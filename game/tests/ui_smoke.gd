@@ -51,10 +51,18 @@ func _init() -> void:
 		await process_frame
 	# 效果显示：全部关键词都要列出，且打开时高亮到点击的那条
 	s2.glossary.open("命定")
-	for i in range(5):
+	for i in range(8):
 		await process_frame
 	assert(s2.glossary._rows.size() == GameData.KEYWORDS.size())
 	assert(s2.glossary._current == "命定")
+	# 官方 ensure_control_visible：最后一行「命定」打开后必须完整落在可视区内
+	# （旧实现手写 scroll_vertical 会被最大滚动量 clamp，顶部残留上一行）
+	var view_rect: Rect2 = s2.glossary._scroll.get_global_rect()
+	var last_rect: Rect2 = (s2.glossary._rows["命定"] as Control).get_global_rect()
+	assert(last_rect.position.y >= view_rect.position.y - 1.0)
+	assert(last_rect.end.y <= view_rect.end.y + 1.0)
+	# 效果显示定义必须照录 DESIGN §3（力量条曾漏掉地球 attack_after 时序末句）
+	assert(GameData.KEYWORDS["力量"].contains("地球「攻击后」"))
 	# 列表行点击切换高亮（gui_input 已接线）
 	var ev := InputEventMouseButton.new()
 	ev.button_index = MOUSE_BUTTON_LEFT
@@ -239,40 +247,23 @@ func _init() -> void:
 			assert(dv2.get_hint_label().text.contains(lit_hex))
 	# 骰下提示按用户 2026-11-27 逐角色验收：
 	# 1) 网安 sum_ge、工程 round_end 不逐骰标注
+	var saved_phase: String = s2._phase
+	var saved_need: int = s2._need
+	var saved_sel: Array = s2._sel.duplicate()
 	s2._phase = "attack"
-	var cp := {"cfg": GameData.CHARACTERS["cyber"], "dice": [], "strength": [], "hp": 25, "hp_max": 25}
-	for v in [1, 1, 10, 10, 10]:
-		var cd := Die.new()
-		cd.sides = 6
-		cd.value = v
-		cp.dice.append(cd)
+	var cp := _fake_player("cyber", [1, 1, 10, 10, 10])
 	assert(s2._die_fx_hints(cp, 3).is_empty())
-	var eng_p := {"cfg": GameData.CHARACTERS["engineering"], "dice": [], "strength": [], "hp": 30, "hp_max": 30}
-	for v in [3, 3, 5, 6, 4]:
-		var ed := Die.new()
-		ed.sides = 6
-		ed.value = v
-		eng_p.dice.append(ed)
+	var eng_p := _fake_player("engineering", [3, 3, 5, 6, 4])
 	assert(s2._die_fx_hints(eng_p, 3).is_empty())
 	# 2) 化学：全偶数须选满 4 颗才加深，选两颗偶数不提前变金
-	var chem_p := {"cfg": GameData.CHARACTERS["chem"], "dice": [], "strength": [], "hp": 30, "hp_max": 30}
-	for v in [2, 4, 6, 4, 8]:
-		var chd := Die.new()
-		chd.sides = 6
-		chd.value = v
-		chem_p.dice.append(chd)
+	var chem_p := _fake_player("chem", [2, 4, 6, 4, 8])
 	s2._need = 4
 	s2._sel = [chem_p.dice[0], chem_p.dice[1]]
 	assert(s2._die_lit_fx(chem_p, chem_p.dice[0], s2._sel).is_empty())
 	s2._sel = [chem_p.dice[0], chem_p.dice[1], chem_p.dice[2], chem_p.dice[3]]
 	assert(s2._die_lit_fx(chem_p, chem_p.dice[0], s2._sel).has("升级所选骰"))
 	# 3) 信息：只在有同点数的骰下标注；选中对子即加深，非对子骰不变金
-	var info_p := {"cfg": GameData.CHARACTERS["info"], "dice": [], "strength": [], "hp": 22, "hp_max": 22}
-	for v in [3, 3, 5, 6, 4]:
-		var id := Die.new()
-		id.sides = 6
-		id.value = v
-		info_p.dice.append(id)
+	var info_p := _fake_player("info", [3, 3, 5, 6, 4])
 	s2._need = 4
 	var info_hints: Dictionary = s2._die_fx_hints(info_p, 4)
 	assert(info_hints.has(info_p.dice[0]) and info_hints.has(info_p.dice[1]))
@@ -282,12 +273,7 @@ func _init() -> void:
 	s2._sel = [info_p.dice[0], info_p.dice[1], info_p.dice[2], info_p.dice[3]]
 	assert(s2._die_lit_fx(info_p, info_p.dice[2], s2._sel).is_empty())
 	# 4) 核科学：只在能凑对的骰下标注；选中对子即金，且非对子骰不变金
-	var nuc_p := {"cfg": GameData.CHARACTERS["nuclear"], "dice": [], "strength": [], "hp": 25, "hp_max": 25}
-	for v in [3, 3, 5, 6, 4]:
-		var nd := Die.new()
-		nd.sides = 6
-		nd.value = v
-		nuc_p.dice.append(nd)
+	var nuc_p := _fake_player("nuclear", [3, 3, 5, 6, 4])
 	s2._need = 4
 	var nuc_hints: Dictionary = s2._die_fx_hints(nuc_p, 4)
 	assert(nuc_hints.has(nuc_p.dice[0]) and not nuc_hints.has(nuc_p.dice[2]))
@@ -297,12 +283,7 @@ func _init() -> void:
 	assert(s2._die_lit_fx(nuc_p, nuc_p.dice[0], s2._sel).has("每对瞬伤3"))
 	assert(s2._die_lit_fx(nuc_p, nuc_p.dice[2], s2._sel).is_empty())
 	# 5) 生命：不屈触发过一次后不再显示提示
-	var life_p := {"cfg": GameData.CHARACTERS["life"], "dice": [], "strength": [], "hp": 20, "hp_max": 20, "unyielding_used": false}
-	for v in [6, 6, 8, 6, 6]:
-		var ld := Die.new()
-		ld.sides = 6
-		ld.value = v
-		life_p.dice.append(ld)
+	var life_p := _fake_player("life", [6, 6, 8, 6, 6])
 	s2._phase = "defense"
 	s2._need = 2
 	assert(not s2._die_fx_hints(life_p, 2).is_empty())
@@ -310,20 +291,16 @@ func _init() -> void:
 	assert(s2._die_fx_hints(life_p, 2).is_empty())
 	# 6) 地球：只标注「全为6 → 力量×100% + 治愈」，不标注 50% 力量
 	s2._phase = "attack"
-	var earth_p := {"cfg": GameData.CHARACTERS["earth"], "dice": [], "strength": [], "hp": 28, "hp_max": 28}
-	for v in [6, 6, 8, 6, 6]:
-		var ead := Die.new()
-		ead.sides = 6
-		ead.value = v
-		earth_p.dice.append(ead)
+	var earth_p := _fake_player("earth", [6, 6, 8, 6, 6])
 	var earth_hints: Dictionary = s2._die_fx_hints(earth_p, 2)
 	assert(earth_hints.has(earth_p.dice[0]))
 	assert(not earth_hints.has(earth_p.dice[2]))   # 8 不参与「全为6」
 	var earth_txt: String = "、".join(earth_hints[earth_p.dice[0]])
 	assert(earth_txt.contains("治愈") and not earth_txt.contains("50%"))
-	# 释放假玩家占位，恢复真实选骰状态
-	s2._need = 4
-	s2._sel = []
+	# 恢复真实状态，避免假玩家/临时选骰污染后续断言
+	s2._phase = saved_phase
+	s2._need = saved_need
+	s2._sel = saved_sel
 	# 命定骰的 DieView 必须锁定，点击不能取消
 	var md2 := Die.new()
 	md2.yaocai = "命运签约"
@@ -475,6 +452,11 @@ func _init() -> void:
 	assert(s2.enemy_status.get_index() > s2.enemy_passive.get_index())
 	assert(s2.player_status.get_parent() == s2.player_passive.get_parent())
 	assert(s2.player_status.get_index() > s2.player_passive.get_index())
+	# 状态栏力量：永久层（地球 strength_set）与「下回合」临时层（理实积淀）混合时，
+	# 只要含临时层就必须标（下回合），不能只看数组第一层
+	var mixed_status := {"thorns": 0, "field": false, "unyielding_round": false, "poison": 0,
+		"strength": [{"n": 3, "expire": -1}, {"n": 4, "expire": s2.battle.round + 1}], "leap_round": false}
+	assert(s2._status_text(mixed_status).contains("力量7（下回合）"))
 	# 战绩页全屏遮罩（防止战斗界面文字透出）
 	var summary_dim: ColorRect = s2.summary_view.get_node("Dim")
 	assert(summary_dim.color.a >= 0.6)
@@ -526,5 +508,42 @@ func _init() -> void:
 	assert(not s4._can_start())
 	root.remove_child(s4)
 	s4.free()
+	# 回归（2026-11-28）：使用曜彩后保留已选骰；战绩页打开时强制关闭效果显示
+	s2._phase = "attack"
+	s2._human_active = true
+	s2._need = s2.battle.selection_count(0, "attack")
+	s2._sel.clear()
+	var keep_die: Die = s2.battle.players[0].dice[0]
+	s2._sel.append(keep_die)
+	s2.refresh()
+	Engine.time_scale = 10.0
+	s2._on_yc_use()
+	var yc_guard := 0
+	while not s2._human_active and yc_guard < 3000:
+		await process_frame
+		yc_guard += 1
+	Engine.time_scale = 1.0
+	assert(s2.battle.players[0].yc_rolled)
+	assert(s2._sel.has(keep_die))
+	s2.glossary.open("命定")
+	for i in range(8):
+		await process_frame
+	s2._show_summary()
+	for i in range(8):
+		await process_frame
+	assert(not s2.glossary.visible)
+	assert(s2.summary_view.visible)
 	print("UI SMOKE OK")
 	quit(0)
+
+# 测试用假玩家：cfg 取角色配置、hp 取角色上限、骰子按 values 生成
+# （普通 6 面骰，仅点数/归属参与提示判定；曜彩骰走真实 roll_yaocai，不在此列）
+func _fake_player(id: String, values: Array) -> Dictionary:
+	var cfg: Dictionary = GameData.CHARACTERS[id]
+	var p := {"cfg": cfg, "dice": [], "strength": [], "hp": int(cfg.hp), "hp_max": int(cfg.hp)}
+	for v in values:
+		var d := Die.new()
+		d.sides = 6
+		d.value = int(v)
+		p.dice.append(d)
+	return p

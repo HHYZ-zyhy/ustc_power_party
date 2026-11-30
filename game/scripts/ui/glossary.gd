@@ -20,7 +20,7 @@ var _scroll_seq := 0   # 连点多个效果时，旧滚动协程自动作废
 
 static var _kw_sorted: Array = []
 
-static func kw_bbcode(text: String, color: Color = Color(1.0, 0.84, 0.42)) -> String:
+static func kw_bbcode(text: String, color: Color = GOLD) -> String:
 	# 关键词表不变，按长度降序只排一次（长词先替换，避免短词截断长词）
 	# color 默认金色；骰下提示未选中时传浅色（仍是可点击链接，只是不抢眼）
 	if _kw_sorted.is_empty():
@@ -181,15 +181,15 @@ func _select(kw: String, scroll_to: bool) -> void:
 	if scroll_to and _rows.has(kw):
 		_scroll_to(kw, _scroll_seq)
 
-# 打开时滚动到相关效果：连续几帧重设滚动位置，等滚动条出现/文本换行导致的行高变化收敛
-# （只设一次会因行位置随后下移而停在上一行残条处）
+# 打开时滚动到相关效果：等布局完成后交给官方 ScrollContainer.ensure_control_visible()
+# （自动按可见区域滚动，底部行贴底完整显示；不再手写 scroll_vertical 与 clamped 残条）
 func _scroll_to(kw: String, seq: int) -> void:
 	var row: Control = _rows[kw]
 	for i in range(6):
 		await get_tree().process_frame
 		if not visible or seq != _scroll_seq:
 			return
-		_scroll.scroll_vertical = maxi(0, int(row.position.y))
+		_scroll.ensure_control_visible(row)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not visible or not (event is InputEventKey):

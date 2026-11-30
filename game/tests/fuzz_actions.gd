@@ -9,30 +9,23 @@ extends SceneTree
 # 掷骰仍由 Crypto 产生。invalid 模式在修复守卫前预期会暴露崩溃：崩溃时最后一行
 # “FUZZ INVALID step=N case=...” 就是最小定位；修复后应跑到 SURVIVED。
 
+const TestLcg = preload("res://tests/test_lcg.gd")
+
 var _checks: int = 0
 var _fails: int = 0
 var _fail_printed: int = 0
 var _steps: int = 0
 var _args: Dictionary = {}
 var _history: Array = []
-var _lcg := Lcg.new(20261125)
-
-class Lcg:
-	var _s: int
-
-	func _init(seed: int) -> void:
-		_s = seed
-
-	func next(n: int) -> int:
-		if n <= 0:
-			return 0
-		_s = (_s * 1103515245 + 12345) & 0x7fffffff
-		return (_s >> 8) % n
+var _lcg = TestLcg.new(20261125)
 
 func _init() -> void:
 	_args = _parse_args()
 	var steps: int = int(_args.steps)
 	var mode: String = str(_args.mode)
+	# invalid 是确定性守卫用例集，默认跑 3000 步即可；valid 默认 20000 步。
+	if mode == "invalid" and not bool(_args.get("steps_set", false)):
+		steps = 3000
 	if mode == "invalid":
 		_run_invalid(steps)
 	elif mode == "valid":
@@ -160,7 +153,8 @@ func _run_invalid(steps: int) -> void:
 	]
 	for i in range(steps):
 		var name: String = str(cases[i % cases.size()])
-		print("FUZZ INVALID step=%d case=%s" % [_steps, name])
+		if _steps % 1000 == 0:
+			print("FUZZ INVALID progress step=%d case=%s" % [_steps, name])
 		_record(name)
 		var before := _sig(b)
 		var mid := ""
@@ -312,13 +306,14 @@ func _check(name: String, cond: bool, detail: String = "") -> void:
 		print("FUZZ_FAIL ", name, " ", detail)
 
 func _parse_args() -> Dictionary:
-	var out := {"steps": 20000, "mode": "valid"}
+	var out := {"steps": 20000, "mode": "valid", "steps_set": false}
 	for arg in OS.get_cmdline_user_args():
 		var key: String = arg.get_slice("=", 0)
 		var val: String = arg.get_slice("=", 1)
 		match key:
 			"--steps":
 				out.steps = maxi(1, int(val))
+				out.steps_set = true
 			"--mode":
 				out.mode = val.strip_edges()
 			_:

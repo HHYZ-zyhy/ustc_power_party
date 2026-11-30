@@ -1,6 +1,7 @@
 extends Control
 
-# 战斗界面：人类 = 玩家0，AI = 玩家1；异步编排 Battle 的分步 API
+# 战斗界面：PVE 人类 = 玩家0、AI = 玩家1；LAN 主机 = 玩家0、客机 = 玩家1（客机视图置换后本地恒为 0）。
+# 异步编排 Battle 的分步 API；LAN 客机不跑权威结算，只应用主机快照。
 
 var battle: Battle
 var rng: GameRng
@@ -16,6 +17,29 @@ var _roll_done: bool = false    # 当前投骰演出是否已收到 finished（�
 var _roll_cb: Callable         # 当前投骰的 finished 回调（超时/重入时断开，防串台）
 var _leaving: bool = false      # 防止总结页重复切场景
 var _enemy_sum_shown: bool = false   # 敌方提交选骰后短暂展示其点数合计（页面中心）
+var _lan: LanSession
+var _lan_host: bool = false
+var _lan_view_idx: int = 0
+var _lan_local_idx: int = 0
+var _lan_revision: int = 0
+var _lan_applied_rev: int = 0
+var _lan_pending_data: Dictionary = {}
+var _lan_pending_meta: Dictionary = {}
+var _lan_remote_actions: Array = []
+var _lan_last_action_seq: int = 0
+var _lan_action_pending: bool = false
+var _lan_pending_seq: int = 0
+var _lan_pending_kind: String = ""
+var _lan_phase_pending: String = ""
+var _lan_human_deadline_ms: int = 0
+var _lan_end_reason: String = ""
+var _lan_force_end: bool = false
+var _lan_first_snapshot: bool = true
+var _lan_net_label: Label
+var _lan_result_winner: int = -1
+var _rematch_btn: Button
+var _rematch_pending: bool = false
+var lan_action_timeout_ms: int = 60000
 
 @onready var enemy_name: Label = %EnemyName
 @onready var enemy_hp: Label = %EnemyHp
@@ -76,26 +100,37 @@ func _ready() -> void:
 	rng = GameRng.new()
 	ai = AIController.new()
 	battle = Battle.new()
-	# 直接运行 battle.tscn 调试时没有选卡结果：统一校验/回退（非法角色→physics，非法曜彩→推荐）
-	GameStateData.sanitize()
-	var ids: Array = GameData.CHARACTERS.keys()
-	if ids.is_empty():
-		_fail_to_select("战斗初始化失败：角色数据为空，正在返回选卡")
-		return
-	var others: Array = ids.duplicate()
-	others.erase(GameStateData.char_id)
-	# 只有一个角色时允许镜像对局，避免 randi_range(0, -1) 越界
-	var ai_id: String = GameStateData.char_id
-	if not others.is_empty():
-		ai_id = str(others[rng.randi_range(0, others.size() - 1)])
-	var ai_cfg: Dictionary = GameData.CHARACTERS[ai_id]
-	var yc_keys: Array = GameData.YAOCAI.keys()
-	var ai_yc: String = ""
-	if int(ai_cfg.yc) > 0 and not yc_keys.is_empty():
-		ai_yc = str(yc_keys[rng.randi_range(0, yc_keys.size() - 1)])
-	if not battle.setup([GameStateData.char_id, ai_id], [GameStateData.yc_name, ai_yc], rng):
-		_fail_to_select("战斗初始化失败：角色/曜彩配置非法，正在返回选卡")
-		return
+	_lan = LanSession.current
+	# 以“会话已开局”而不是 game_active 判断：若主机在客机战斗场景加载完成前就
+	# 结束/掉线，game_active 已变 false，但客机仍必须进入联机终局，不能误开一局 PVE。
+	var lan_mode: bool = _lan != null and is_instance_valid(_lan) and _lan.role != "" \
+		and not _lan.start_payload.is_empty()
+	if lan_mode:
+		if not _prepare_lan_battle():
+			_fail_to_select("联机战斗初始化失败，正在返回选卡")
+			return
+	else:
+		_lan = null
+		# 直接运行 battle.tscn 调试时没有选卡结果：统一校验/回退（非法角色→physics，非法曜彩→推荐）
+		GameStateData.sanitize()
+		var ids: Array = GameData.CHARACTERS.keys()
+		if ids.is_empty():
+			_fail_to_select("战斗初始化失败：角色数据为空，正在返回选卡")
+			return
+		var others: Array = ids.duplicate()
+		others.erase(GameStateData.char_id)
+		# 只有一个角色时允许镜像对局，避免 randi_range(0, -1) 越界
+		var ai_id: String = GameStateData.char_id
+		if not others.is_empty():
+			ai_id = str(others[rng.randi_range(0, others.size() - 1)])
+		var ai_cfg: Dictionary = GameData.CHARACTERS[ai_id]
+		var yc_keys: Array = GameData.YAOCAI.keys()
+		var ai_yc: String = ""
+		if int(ai_cfg.yc) > 0 and not yc_keys.is_empty():
+			ai_yc = str(yc_keys[rng.randi_range(0, yc_keys.size() - 1)])
+		if not battle.setup([GameStateData.char_id, ai_id], [GameStateData.yc_name, ai_yc], rng):
+			_fail_to_select("战斗初始化失败：角色/曜彩配置非法，正在返回选卡")
+			return
 	_hit_seen = 0
 	btn_yc.pressed.connect(_on_yc)
 	btn_reroll.pressed.connect(_on_reroll)
@@ -117,6 +152,13 @@ func _ready() -> void:
 	_pad_info_bar(player_bar)
 	_primary = ButtonStyles.new()
 	_primary.apply_primary(sum_btn, true)
+	_rematch_btn = Button.new()
+	_rematch_btn.text = "再来一局"
+	_rematch_btn.custom_minimum_size = Vector2(0, 64)
+	_rematch_btn.visible = false
+	_rematch_btn.pressed.connect(_on_rematch)
+	sum_btn.get_parent().add_child(_rematch_btn)
+	_primary.apply(_rematch_btn, false)
 	sum_stats.add_theme_constant_override("table_h_separation", 28)
 	sum_stats.add_theme_constant_override("table_v_separation", 6)
 	get_viewport().size_changed.connect(func() -> void:
@@ -124,7 +166,10 @@ func _ready() -> void:
 		_fit_sum_panel())
 	_fit_yc_popup()
 	_fit_sum_panel()
-	_refresh_static()
+	_setup_lan_ui()
+	if battle.players.size() == 2:
+		_refresh_static()
+	_reconcile_lan_finished()
 	_run()
 
 # 初始化失败（角色表为空/Battle.setup 拒绝）：不能停在无响应的战斗界面；
@@ -139,6 +184,65 @@ func _fail_to_select(msg: String) -> void:
 	var err: int = get_tree().change_scene_to_file("res://scenes/select.tscn")
 	if err != OK:
 		banner.text = "返回选卡失败（错误码 %d）" % err
+
+func _prepare_lan_battle() -> bool:
+	_lan_host = _lan.is_host()
+	_lan_local_idx = int(_lan.local_index)
+	_lan_view_idx = 0 if _lan_host else 1
+	_lan.action_received.connect(_on_lan_action)
+	_lan.action_ack.connect(_on_lan_action_ack)
+	_lan.result_received.connect(_on_lan_result)
+	_lan.session_ended.connect(_on_lan_session_ended)
+	_lan.connection_failed.connect(_on_lan_connection_failed)
+	_lan.peer_lost.connect(_on_lan_peer_lost)
+	_lan.rematch_state.connect(_on_lan_rematch_state)
+	_lan.rematch_go.connect(_on_lan_rematch_go)
+	if _lan_host:
+		var p: Dictionary = _lan.start_payload
+		var chars: Array = p.get("char_ids", [])
+		var ycs: Array = p.get("yc_names", [])
+		if chars.size() != 2 or ycs.size() != 2:
+			return false
+		if not battle.setup(chars, ycs, rng):
+			return false
+	else:
+		_lan.snapshot_received.connect(_on_lan_snapshot)
+	return true
+
+# 结果/断线 RPC 可能在战斗场景加载完成前已经到达 LanSession；在 UI 初始化完成后
+# 补放一次，否则客机会停在没有结果的空战场（或误按 PVE 继续）。
+func _reconcile_lan_finished() -> void:
+	if _lan == null or not _lan.finished:
+		return
+	if not _lan.latest_result.is_empty():
+		_on_lan_result(_lan.latest_result)
+	elif _lan.last_end_reason != "":
+		_on_lan_session_ended(_lan.last_end_reason, _lan.last_end_winner)
+	else:
+		_lan_force_end = true
+		_lan_end_reason = "联机已结束"
+
+func _setup_lan_ui() -> void:
+	if _lan == null:
+		return
+	_lan_net_label = Label.new()
+	# 左上角可用宽度只到敌方信息条（x=360）；单行长昵称会压住敌方条，
+	# 因此固定 330px 宽、最多三行，昵称上限 16 字符也不会越界。
+	_lan_net_label.add_theme_font_size_override("font_size", 16)
+	_lan_net_label.add_theme_color_override("font_color", Color(0.82, 0.84, 0.90))
+	_lan_net_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_lan_net_label.position = Vector2(20, 12)
+	_lan_net_label.custom_minimum_size = Vector2(330, 96)
+	_lan_net_label.size = Vector2(330, 96)
+	_lan_net_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lan_net_label.clip_text = true
+	var host_nick: String = _lan.local_nick if _lan_host else _lan.remote_nick
+	var client_nick: String = _lan.remote_nick if _lan_host else _lan.local_nick
+	# ★ 标本地玩家，避免“（你）”把 16 字符昵称顶到下一行被裁掉。
+	_lan_net_label.text = "局域网联机（★=你）\n主机：%s%s\n客机：%s%s" % [
+		"★" if _lan_host else "", host_nick,
+		"★" if not _lan_host else "", client_nick]
+	add_child(_lan_net_label)
 
 func _style_hp_bar(bar: ProgressBar) -> void:
 	bar.show_percentage = false
@@ -235,6 +339,9 @@ const INFO_PAD_Y := 8.0
 const ENEMY_BAR_EMPTY_MIN := 120.0
 const ENEMY_BAR_FIT_PAD := 4.0
 const ENEMY_DICE_GAP := 4.0
+# 信息条布局完成判据：被动 RichTextLabel 宽度低于该值说明首帧布局还没跑，
+# 此时 fit_content 的最小高度会按逐字竖排算成上千像素（不能用来给信息条定高）
+const INFO_LAYOUT_MIN_W := 100.0
 # 骰块每行最多 5 颗：5 颗仍不越过居中横幅文字，第 6 颗（曜彩骰）自动换第二行
 const ENEMY_DICE_COLS := 5
 # 选骰提示颜色：选够=金色，未选够=灰蓝
@@ -242,7 +349,7 @@ const DICE_TIP_READY := Color(1.0, 0.85, 0.3)
 const DICE_TIP_IDLE := Color(0.72, 0.74, 0.80)
 # 骰下效果提示：未选中呈浅色（只是「可能出现」），选中且当前选骰已触发时加深为金色
 const HINT_FX_DIM := Color(0.62, 0.66, 0.74)
-const HINT_FX_LIT := Color(1.0, 0.84, 0.42)
+const HINT_FX_LIT := GlossaryPanel.GOLD   # 与效果词链接/效果显示同一金色
 
 func _make_badge(txt: String, bg: Color, tip: String) -> PanelContainer:
 	var panel := PanelContainer.new()
@@ -342,8 +449,10 @@ func refresh() -> void:
 	_sync_enemy_row(en, en_dice)
 	var my_dice: Array = me.dice.duplicate()
 	my_dice.sort_custom(_die_less)
+	# 提示被动只随阶段/不屈状态变化：本帧预计算一次，逐骰金色判定复用（_die_lit_fx 默认仍可自取）
+	var hint_pas: Array = _hint_passives(me) if _human_active else []
 	var fx_hints: Dictionary = _die_fx_hints(me, _need) if _human_active else {}
-	_sync_dice_row(my_dice, fx_hints)
+	_sync_dice_row(my_dice, fx_hints, hint_pas)
 	var has_yc: bool = me.yc_name != ""
 	btn_yc.disabled = not _human_active or not has_yc
 	if not has_yc:
@@ -461,7 +570,7 @@ func _prune_views(cache: Dictionary, parent: Node, live: Dictionary) -> void:
 
 # 玩家候选骰行：按 Die 对象池化 DieView，refresh 只更新点数/面/选中/锁定/提示，
 # 不重建 SubViewport（每次点选都重建 World3D 会掉帧并闪烁）
-func _sync_dice_row(my_dice: Array, fx_hints: Dictionary) -> void:
+func _sync_dice_row(my_dice: Array, fx_hints: Dictionary, hint_pas: Array = []) -> void:
 	var live := {}
 	var me: Dictionary = battle.players[0]
 	for i in range(my_dice.size()):
@@ -473,7 +582,7 @@ func _sync_dice_row(my_dice: Array, fx_hints: Dictionary) -> void:
 		v.set_selected(_sel.has(d))
 		v.set_interactive(_human_active and not locked)
 		v.set_dimmed(not _human_active)
-		var lit: Dictionary = _die_hint_lit(me, d, _sel) if _human_active else {}
+		var lit: Dictionary = _die_hint_lit(me, d, _sel, hint_pas) if _human_active else {}
 		v.set_hint(_dice_hint_bbcode(d, fx_hints, lit))
 		v.set_tooltip(_die_text(d))
 		dice_row.move_child(v, i)
@@ -530,8 +639,14 @@ func _sync_enemy_row(en: Dictionary, shown: Array) -> void:
 		enemy_dice_label.text = "敌方上回合"
 	else:
 		enemy_dice_label.text = "敌方骰子"
-	# 信息条只按内容收紧（名字/HP 行 + 被动/状态），骰块移到框外、与名字左对齐
-	var fit_h: float = enemy_bar.get_combined_minimum_size().y + ENEMY_BAR_FIT_PAD
+	# 信息条只按内容收紧（名字/HP 行 + 被动/状态），骰块移到框外、与名字左对齐。
+	# 首帧 refresh 早于布局，RichTextLabel 宽度未定时 fit_content 会把最小高度算成
+	# 上千像素（同 _show_summary 的坑），会把敌方信息条撑成覆盖屏幕中部的大黑块；
+	# 未完成布局时先按空条高度，等布局后的 refresh 再按真实换行高度收紧。
+	var laid_out: bool = enemy_passive.size.x >= INFO_LAYOUT_MIN_W
+	var fit_h: float = float(ENEMY_BAR_EMPTY_MIN)
+	if laid_out:
+		fit_h = enemy_bar.get_combined_minimum_size().y + ENEMY_BAR_FIT_PAD
 	var bar_bottom: float = enemy_bar.offset_top + maxf(ENEMY_BAR_EMPTY_MIN, fit_h)
 	enemy_bar.offset_bottom = bar_bottom
 	# 骰块：框外名字正下方，最多 5 列；第 6 颗（曜彩骰）换第二行，块宽不越过居中横幅文字
@@ -612,8 +727,14 @@ func _status_text(p: Dictionary) -> String:
 	if p.poison > 0:
 		parts.append("中毒%d" % p.poison)
 	if p.strength.size() > 0:
-		var tag: String = "（下回合）" if p.strength[0].expire == battle.round + 1 else ""
-		parts.append("力量%d%s" % [battle.strength_total(p), tag])
+		# 力量数组可能混合永久层与「下回合」临时层：只要含本回合获得的临时层就标注，
+		# 不能只看第一层（地球永久力量 + 理实积淀临时力量同场时会漏标）
+		var next_turn := false
+		for e in p.strength:
+			if e.expire == battle.round + 1:
+				next_turn = true
+				break
+		parts.append("力量%d%s" % [battle.strength_total(p), "（下回合）" if next_turn else ""])
 	if p.leap_round:
 		parts.append("跃升")
 	return "、".join(parts)
@@ -626,8 +747,8 @@ func _phase_passives(p: Dictionary) -> Array:
 			out.append(pas)
 	return out
 
-# 选骰条件求值的统一上下文：预期效果按实际攻击值判定（含已有力量层数；
-# 网安「攻击值≥19」等条件在选骰时就要看准）
+# 选骰条件求值的统一上下文：atk_value 含已有力量层数（网安「攻击值≥19」等条件在选骰时
+# 就要看准）；预期效果行与骰下金色判定共用
 func _fx_ctx(p: Dictionary, sel: Array) -> Dictionary:
 	return {"flags": {}, "sel": sel, "values": [], "atk_value": Battle.dice_sum(sel) + battle.strength_total(p), "bonus": 0, "face_points": 0}
 
@@ -780,14 +901,16 @@ func _die_fx_hints(p: Dictionary, need: int) -> Dictionary:
 # 骰下提示是否加深（金色）：该骰已入选、条件在当前选骰成立、且该骰确实是触发者。
 # 对子类选中对子即可加深（加骰不会破坏）；全偶数/全相同/全为某值须选满才确定，
 # 避免化学「全偶数」选到两颗偶数就提前变金（用户 2026-11-27 验收口径）。
-func _die_lit_fx(p: Dictionary, d: Die, sel: Array) -> Dictionary:
+# hint_pas 可由调用方预计算传入（整行刷新只过滤一次）；为空时自取，测试/单骰调用无需关心。
+func _die_lit_fx(p: Dictionary, d: Die, sel: Array, hint_pas: Array = []) -> Dictionary:
 	var out := {}
 	if d.is_yaocai() or not sel.has(d):
 		return out
 	var ready: bool = _sel_ready(sel, _need)
 	var counts: Dictionary = _value_counts(sel)
 	var ctx: Dictionary = _fx_ctx(p, sel)
-	for hp in _hint_passives(p):
+	var passes: Array = hint_pas if not hint_pas.is_empty() else _hint_passives(p)
+	for hp in passes:
 		if not hp.pair and not ready:
 			continue
 		if hp.pair and int(counts.get(d.value, 0)) < 2:
@@ -799,7 +922,7 @@ func _die_lit_fx(p: Dictionary, d: Die, sel: Array) -> Dictionary:
 	return out
 
 # 单颗骰的提示加深集合：曜彩骰入选后其面效果即生效；普通骰走被动条件判定
-func _die_hint_lit(p: Dictionary, d: Die, sel: Array) -> Dictionary:
+func _die_hint_lit(p: Dictionary, d: Die, sel: Array, hint_pas: Array = []) -> Dictionary:
 	var out := {}
 	if d.is_yaocai():
 		if not sel.has(d):
@@ -807,7 +930,7 @@ func _die_hint_lit(p: Dictionary, d: Die, sel: Array) -> Dictionary:
 		for fx in _yaocai_face_fx(d):
 			out[_fx_text(fx)] = true
 		return out
-	return _die_lit_fx(p, d, sel)
+	return _die_lit_fx(p, d, sel, hint_pas)
 
 func _die_head(d: Die) -> String:
 	return d.yaocai if d.is_yaocai() else GameData.SIDES_TEXT.get(d.sides, "%d面" % d.sides)
@@ -824,14 +947,23 @@ func _is_mingding(d: Die) -> bool:
 	return battle.is_mingding(d)
 
 func _run() -> void:
-	while battle.winner < 0 and battle.round <= 80:
-		await _round_ui()
+	if _lan != null:
+		if _lan_host:
+			await _run_lan_host()
+		else:
+			await _run_lan_view()
 		if not is_inside_tree():
 			return
+	else:
+		while battle.winner < 0 and battle.round <= 80:
+			await _round_ui()
+			if not is_inside_tree():
+				return
 	if not is_inside_tree():
 		return
-	if battle.winner < 0:
-		# 达到回合上限仍未 KO：按 HP 判定胜者（与 driver.gd run_game 一致，避免误判人类输）
+	if _lan == null and battle.players.size() == 2 and battle.winner < 0:
+		# PVE 达到回合上限仍未 KO：按 HP 判定胜者（与 driver.gd run_game 一致）。
+		# LAN 的胜负必须由主机结果/断线/超时决定，不能在这里按本地 HP 猜。
 		battle.winner = 0 if battle.players[0].hp > battle.players[1].hp else 1
 	await _show_summary()
 	if not is_inside_tree():
@@ -842,23 +974,373 @@ func _run() -> void:
 		if _leaving or not is_inside_tree():
 			return
 		_leaving = true
+		# 联机终局用「再来一局」保持连接；「返回选卡」视为退出本次联机，
+		# 否则一方回选卡、另一方点再来一局会互相等待到无法继续。
+		if _lan != null and is_instance_valid(_lan):
+			_lan.close_session()
+			_lan = null
 		var err: int = get_tree().change_scene_to_file("res://scenes/select.tscn")
 		if err == OK:
 			return
 		_leaving = false
 		sum_title.text = "返回选卡失败（错误码 %d），请再点一次" % err
 
+func _lan_publish(kind: String, extra: Dictionary = {}) -> void:
+	if _lan == null or not _lan_host or not is_inside_tree():
+		return
+	if _lan_force_end or _lan.finished:
+		return
+	var meta := extra.duplicate(true)
+	meta["kind"] = kind
+	meta["round"] = battle.round
+	_lan_revision += 1
+	if not _lan.send_snapshot(battle.snapshot(), _lan_revision, meta):
+		var why: String = _lan.last_send_error if _lan.last_send_error != "" else "未知原因"
+		_lan_end_reason = "状态同步失败：%s" % why
+		_lan_force_end = true
+
+func _lan_dice_by_ids(idx: int, ids: Array) -> Array:
+	var by_id := {}
+	for d in battle.players[idx].dice:
+		by_id[int(d.id)] = d
+	var out: Array = []
+	for raw_id in ids:
+		var id := int(raw_id)
+		if not by_id.has(id):
+			return []
+		out.append(by_id[id])
+	return out
+
+func _run_lan_host() -> void:
+	_lan_publish("start", {"active": -1})
+	while battle.winner < 0 and battle.round <= 80 and not _lan_force_end:
+		battle.round_open()
+		_sel.clear()
+		_en_rolled = false
+		_en_committed = false
+		_enemy_sum_shown = false
+		refresh()
+		_lan_publish("round_open", {"active": -1})
+		var order := [[battle.attacker, "attack"], [1 - battle.attacker, "defense"]]
+		for step in order:
+			if battle.winner >= 0 or _lan_force_end:
+				break
+			var ok: bool = await _lan_host_phase(int(step[0]), str(step[1]))
+			if not ok:
+				break
+		if battle.winner >= 0 or _lan_force_end:
+			break
+		var def_idx: int = 1 - battle.attacker
+		var hp_before: int = battle.players[def_idx].hp
+		var s: Dictionary = battle.settle()
+		_lan_publish("settle", {"active": -1})
+		var hp_after: int = battle.players[def_idx].hp
+		var lost: int = maxi(0, hp_before - hp_after)
+		var diff: int = maxi(0, s.atk - s.def)
+		var notes: Array = _settle_notes(false, false, battle.winner >= 0, s, diff)
+		var note := "" if notes.is_empty() else "（%s）" % "、".join(notes)
+		big.text = "攻击值 %d ｜ 防御值 %d\n差值 %d ｜ 主伤害 %d%s\n守方生命 %d → %d（共掉血 %d）" % [
+			s.atk, s.def, diff, s.dmg, note, hp_before, hp_after, lost]
+		refresh()
+		if not await _wait(2.0):
+			return
+		battle.round_close()
+		_lan_publish("round_close", {"active": -1})
+		refresh()
+	if _lan_force_end and battle.winner < 0:
+		battle.winner = 0 if _lan_local_idx == 0 else 1
+	if battle.players.size() == 2 and battle.winner < 0:
+		battle.winner = 0 if battle.players[0].hp > battle.players[1].hp else 1
+	if _lan_end_reason == "":
+		_lan_end_reason = "正常结束"
+	if not _lan.finished:
+		_lan.send_result({"winner": battle.winner, "reason": _lan_end_reason,
+			"score": [_lan.host_wins, _lan.client_wins]})
+	refresh()
+
+func _lan_host_phase(idx: int, phase: String) -> bool:
+	battle.roll_phase(idx)
+	_en_rolled = idx == 1
+	_lan_publish("roll", {"active": idx, "phase": phase, "awaiting": idx == 1})
+	refresh()
+	if idx == _lan_local_idx:
+		_phase = phase
+		banner.text = "%s%s" % ["你", "进攻" if phase == "attack" else "防御"]
+		if not await _animate_roll(battle.players[0].dice, 0):
+			return false
+		_lan_human_deadline_ms = Time.get_ticks_msec() + lan_action_timeout_ms
+		await _human_phase(phase)
+		if _lan_force_end or battle.winner >= 0:
+			if battle.winner >= 0:
+				_lan_publish("ko", {"active": -1})
+			return false
+		_lan_publish("commit", {"active": -1, "phase": phase})
+		return true
+	# 客机阶段：主机只等待意图，不调用 AI。
+	_human_active = false
+	_lan_action_pending = false
+	_lan_phase_pending = ""
+	banner.text = "%s%s" % ["客机", "进攻" if phase == "attack" else "防御"]
+	_lan_publish("await", {"active": 1, "phase": phase, "awaiting": true})
+	refresh()
+	return await _lan_wait_remote(idx, phase)
+
+func _lan_wait_remote(idx: int, phase: String) -> bool:
+	_lan_remote_actions.clear()
+	var deadline: int = Time.get_ticks_msec() + lan_action_timeout_ms
+	while is_inside_tree() and battle.winner < 0 and not _lan_force_end:
+		await get_tree().process_frame
+		if _lan_force_end or battle.winner >= 0:
+			return false
+		if not _lan_remote_actions.is_empty():
+			var action: Dictionary = _lan_remote_actions.pop_front()
+			var seq := int(action.get("seq", 0))
+			if seq <= _lan_last_action_seq:
+				continue
+			_lan_last_action_seq = seq
+			if await _lan_apply_remote_action(idx, phase, action):
+				return true
+		if Time.get_ticks_msec() > deadline:
+			_lan_end_reason = "操作超时（客机）"
+			battle.winner = 1 - idx
+			_lan_force_end = true
+			_lan_publish("timeout", {"active": -1})
+			return false
+	return false
+
+func _lan_apply_remote_action(idx: int, phase: String, action: Dictionary) -> bool:
+	var kind := str(action.get("type", ""))
+	var seq := int(action.get("seq", 0))
+	if kind == LanProtocol.ACTION_YAOCAI:
+		if battle.yaocai_usable(idx, phase) and battle.roll_yaocai(idx, phase):
+			_lan_publish("yaocai", {"active": idx, "phase": phase, "awaiting": true})
+			refresh()
+			_lan.send_action_ack(seq, true)
+		else:
+			_lan.send_action_ack(seq, false, "当前阶段不能使用曜彩")
+		return false
+	if kind == LanProtocol.ACTION_REROLL:
+		var raw_ids: Variant = action.get("die_ids", [])
+		if typeof(raw_ids) != TYPE_ARRAY:
+			_lan.send_action_ack(seq, false, "重投数据格式错误")
+			return false
+		var ids: Array = raw_ids
+		var picks := _lan_dice_by_ids(idx, ids)
+		if phase != "attack" or ids.is_empty() or picks.size() != ids.size():
+			_lan.send_action_ack(seq, false, "重投目标无效")
+			return false
+		var actual := battle.do_reroll(idx, picks)
+		if actual.is_empty():
+			var why := "重投被拒绝"
+			if battle.rerolls_left(idx) <= 0:
+				why = "重投次数已用完"
+			_lan.send_action_ack(seq, false, why)
+			return false
+		_lan_publish("reroll", {"active": idx, "phase": phase, "awaiting": true})
+		refresh()
+		_lan.send_action_ack(seq, true)
+		return false
+	if kind == LanProtocol.ACTION_COMMIT:
+		var raw_ids: Variant = action.get("die_ids", [])
+		if typeof(raw_ids) != TYPE_ARRAY:
+			_lan.send_action_ack(seq, false, "选骰数据格式错误")
+			return false
+		var ids: Array = raw_ids
+		if ids.is_empty():
+			_lan.send_action_ack(seq, false, "至少选择 1 颗骰")
+			return false
+		var sel := _lan_dice_by_ids(idx, ids)
+		if sel.size() != ids.size():
+			_lan.send_action_ack(seq, false, "选骰已过期，请重新选择")
+			return false
+		if battle.commit_selection(idx, phase, sel):
+			_en_committed = true
+			_enemy_sum_shown = true
+			_lan_publish("commit", {"active": -1, "phase": phase})
+			refresh()
+			_lan.send_action_ack(seq, true)
+			await _wait(0.9)
+			_enemy_sum_shown = false
+			return true
+		_lan.send_action_ack(seq, false, "提交未通过主机校验")
+		return false
+	_lan.send_action_ack(seq, false, "未知动作")
+	return false
+
+func _run_lan_view() -> void:
+	# 客机只渲染主机快照；初始快照可能在场景加载前已经到达 LanSession。
+	while is_inside_tree():
+		if battle.players.size() != 2 and not _lan.latest_snapshot.is_empty():
+			_apply_net_snapshot(_lan.latest_snapshot, _lan.latest_snapshot_meta,
+				_lan.snapshot_revision)
+		if _lan_force_end:
+			break
+		if _lan_phase_pending != "" and battle.players.size() == 2:
+			var phase := _lan_phase_pending
+			_lan_phase_pending = ""
+			await _human_phase(phase)
+			continue
+		await get_tree().process_frame
+	# 补放的结果/断线要放在最后：快照里的 winner 可能早于结果（例如超时局最后一份
+	# 快照仍是 winner=-1），不能让旧快照覆盖已到达的 RESULT / 断线判负。
+	if is_inside_tree() and _lan != null and is_instance_valid(_lan):
+		if not _lan.latest_result.is_empty():
+			_on_lan_result(_lan.latest_result)
+		elif _lan.last_end_reason != "":
+			_on_lan_session_ended(_lan.last_end_reason, _lan.last_end_winner)
+
+func _on_lan_snapshot(data: Dictionary, revision: int, meta: Dictionary) -> void:
+	if _lan == null or _lan_host:
+		return
+	_apply_net_snapshot(data, meta, revision)
+
+func _apply_net_snapshot(data: Dictionary, meta: Dictionary, revision: int) -> void:
+	if not battle.restore_snapshot(data, _lan_view_idx):
+		return
+	var first: bool = _lan_first_snapshot
+	if first:
+		_lan_first_snapshot = false
+		_hit_seen = battle.hits.size()
+		_refresh_static()
+	else:
+		_hit_seen = mini(_hit_seen, battle.hits.size())
+	_lan_applied_rev = revision
+	# 已发出、尚未收到主机 ACK 的动作不能被快照提前解锁，否则同一阶段可能重复发意图。
+	if _lan_pending_seq == 0:
+		_lan_action_pending = false
+	_en_rolled = battle.players[1].rolled
+	_en_committed = not battle.players[1].sel.is_empty()
+	var active := int(meta.get("active", -1))
+	var view_active: int = active if _lan_host else (1 - active if active >= 0 else -1)
+	if bool(meta.get("awaiting", false)) and view_active == 0 and battle.winner < 0 \
+			and not _human_active:
+		_lan_phase_pending = str(meta.get("phase", ""))
+	elif view_active != 0:
+		_human_active = false
+	refresh()
+
+func _on_lan_action(action: Dictionary) -> void:
+	if _lan_host:
+		_lan_remote_actions.append(action)
+
+func _on_lan_action_ack(seq: int, ok: bool, reason: String) -> void:
+	if _lan == null or _lan_host or seq <= 0 or seq != _lan_pending_seq or _lan_force_end:
+		return
+	var kind := _lan_pending_kind
+	_lan_pending_seq = 0
+	_lan_pending_kind = ""
+	_lan_action_pending = false
+	if ok:
+		if kind == LanProtocol.ACTION_COMMIT:
+			_phase_done = true
+			_human_active = false
+		else:
+			_human_active = true
+		refresh()
+		return
+	# 主机拒绝时恢复输入，客机不能因为一次非法/过期意图卡到超时。
+	if kind == LanProtocol.ACTION_COMMIT:
+		_phase_done = false
+	_human_active = true
+	refresh()
+	info_label.text = "[center]联机动作被主机拒绝：%s[/center]" % (
+		reason if reason != "" else "请重新选择后确认")
+
+func _on_lan_result(result: Dictionary) -> void:
+	if _lan == null:
+		return
+	var raw := int(result.get("winner", -1))
+	if raw == 0 or raw == 1:
+		battle.winner = raw if _lan_host else 1 - raw
+	_lan_end_reason = str(result.get("reason", "对局结束"))
+	_lan_force_end = true
+	if battle.players.size() == 2:
+		refresh()
+
+func _on_lan_session_ended(reason: String, local_winner: int) -> void:
+	if _lan == null:
+		return
+	_lan_end_reason = reason
+	_lan_force_end = true
+	if battle.winner < 0 and (local_winner == 0 or local_winner == 1):
+		battle.winner = 0 if local_winner == 0 else 1
+	if _rematch_btn != null and not _lan.can_rematch():
+		_rematch_btn.visible = false
+		_rematch_btn.disabled = true
+		_rematch_pending = false
+	if battle.players.size() == 2:
+		refresh()
+
+func _on_lan_connection_failed(reason: String) -> void:
+	_lan_end_reason = reason
+	_lan_force_end = true
+
+func _on_lan_peer_lost(reason: String) -> void:
+	if _rematch_btn != null:
+		_rematch_btn.visible = false
+		_rematch_btn.disabled = true
+		_rematch_pending = false
+	if _lan != null and not _lan.finished:
+		_lan_end_reason = reason
+		_lan_force_end = true
+
+func _on_rematch() -> void:
+	if _lan == null or _rematch_pending or _leaving or not is_inside_tree():
+		return
+	_rematch_pending = true
+	_rematch_btn.disabled = true
+	_rematch_btn.text = "等待对方…"
+	_primary.apply(_rematch_btn, false, true)
+	_lan.request_rematch()
+
+func _on_lan_rematch_state(host_ready: bool, client_ready: bool) -> void:
+	if _rematch_btn == null or _leaving:
+		return
+	var other_ready: bool = client_ready if _lan_host else host_ready
+	if _rematch_pending:
+		_rematch_btn.text = "双方已准备…" if other_ready else "等待对方…"
+	elif other_ready:
+		_rematch_btn.text = "对手已准备，再来一局"
+
+func _on_lan_rematch_go() -> void:
+	if _leaving or not is_inside_tree():
+		return
+	_leaving = true
+	var err: int = get_tree().change_scene_to_file("res://scenes/select.tscn")
+	if err != OK:
+		_leaving = false
+		sum_title.text = "返回选卡失败（错误码 %d），请再点一次" % err
+
 func _show_summary() -> void:
 	_hide_yc_popup()
+	_close_glossary()
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.13, 0.14, 0.17, 1.0)
 	sb.border_color = Color(0.45, 0.48, 0.55)
 	sb.set_border_width_all(2)
 	sb.set_corner_radius_all(12)
 	sum_panel.add_theme_stylebox_override("panel", sb)
-	sum_title.text = "对局结束：%s" % ("你赢了！" if battle.winner == 0 else "你输了")
-	sum_title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.3) if battle.winner == 0 else Color(1.0, 0.4, 0.35))
+	var result_text := "对局中断" if battle.winner < 0 else ("你赢了！" if battle.winner == 0 else "你输了")
+	var title := "对局结束：%s" % result_text
+	if _lan != null and _lan_end_reason != "":
+		title += "\n%s" % _lan_end_reason
+	sum_title.text = title
+	# 联机下「返回选卡」会结束本次会话；保留连接继续打请用「再来一局」。
+	sum_btn.text = "返回选卡（结束联机）" if _lan != null else "返回选卡"
+	var title_color := Color(0.82, 0.84, 0.90)
+	if battle.winner == 0:
+		title_color = Color(1.0, 0.85, 0.3)
+	elif battle.winner == 1:
+		title_color = Color(1.0, 0.4, 0.35)
+	sum_title.add_theme_color_override("font_color", title_color)
 	sum_stats.text = (GlossaryPanel.kw_bbcode(_summary_text()))
+	if _rematch_btn != null:
+		_rematch_btn.visible = _lan != null and _lan.can_rematch()
+		_rematch_btn.disabled = false
+		_rematch_btn.text = "再来一局"
+		_rematch_pending = false
+		if _lan != null:
+			_primary.apply(_rematch_btn, false)
 	summary_view.visible = true
 	# 先让面板以目标宽度完成一次布局：RichTextLabel 在宽度 1px 时 fit_content 会把最小高度
 	# 算成逐字竖排的 1700+px；布局后再按实际换行高度收面板，避免固定 520px 的中部空白
@@ -1044,7 +1526,14 @@ func _human_phase(phase: String) -> void:
 	_human_active = true
 	refresh()
 	# 不直接 await 信号：confirm 失败/节点释放/winner 已定时也要能退出，避免永久软锁
-	while not _phase_done and battle.winner < 0 and is_inside_tree():
+	while not _phase_done and battle.winner < 0 and is_inside_tree() and not _lan_force_end:
+		if _lan != null and _lan_host and _lan_human_deadline_ms > 0 \
+				and Time.get_ticks_msec() > _lan_human_deadline_ms:
+			_lan_end_reason = "操作超时（主机）"
+			battle.winner = 1 - _lan_local_idx
+			_lan_force_end = true
+			_lan_publish("timeout", {"active": -1})
+			break
 		await get_tree().process_frame
 	_human_active = false
 	if is_inside_tree():
@@ -1064,6 +1553,11 @@ func _on_die(d: Die) -> void:
 func _on_kw_meta(meta: Variant) -> void:
 	glossary.open(str(meta))
 
+# 关闭效果显示：动作按钮/终局时调用，避免非模态面板继续盖住骰行、结算横幅或战绩页
+func _close_glossary() -> void:
+	if glossary != null:
+		glossary.visible = false
+
 # Esc 关闭当前弹窗（曜彩/效果显示）；不抢占按钮的鼠标操作
 func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey):
@@ -1079,6 +1573,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func _summary_text() -> String:
+	# LAN 客机可能在首份快照前就断线：此时 Battle 还没有双方玩家，不能访问 players[0/1]。
+	if battle.players.size() != 2:
+		return "对局未建立或已中断。"
 	# round_close 每回合结束都 round+=1（终局那回合也不例外），故实际打完的回合数 = battle.round - 1
 	# 用 BBCode 表格固定三列，避免名字长短不同导致「造成/承受」数字错位
 	var lines: Array = [
@@ -1100,6 +1597,9 @@ func _summary_text() -> String:
 		lines.append("[cell]%s[/cell][cell][color=#ffb366]%d[/color][/cell][cell]%d[/cell]" % [
 			name_text, st.dmg_dealt, st.dmg_taken])
 	lines.append("[/table]")
+	if _lan != null:
+		lines.append("[color=#9aa0ad]本次会话：主机 %d 胜 － 客机 %d 胜[/color]" % [
+			_lan.host_wins, _lan.client_wins])
 	return "\n".join(lines)
 
 func _fx_name(op: String) -> String:
@@ -1146,6 +1646,7 @@ func _viewport_size(vp: Vector2) -> Vector2:
 func _on_yc() -> void:
 	if not _human_active or battle.players[0].yc_name == "":
 		return
+	_close_glossary()
 	if yc_popup.visible:
 		_hide_yc_popup()
 		return
@@ -1209,11 +1710,24 @@ func _make_face_cell(f: Dictionary) -> Control:
 func _on_yc_use() -> void:
 	if not _human_active:
 		return
+	_close_glossary()
 	_hide_yc_popup()
+	if _lan != null and not _lan_host:
+		if _lan_action_pending or not battle.yaocai_usable(0, _phase):
+			return
+		var seq := _lan.send_action({"type": LanProtocol.ACTION_YAOCAI, "phase": _phase})
+		if seq <= 0:
+			info_label.text = "[center]联机动作发送失败，请重试[/center]"
+			return
+		_lan_pending_seq = seq
+		_lan_pending_kind = LanProtocol.ACTION_YAOCAI
+		_lan_action_pending = true
+		return
 	if battle.yaocai_usable(0, _phase):
 		if not battle.roll_yaocai(0, _phase):
 			return
-		_sel.clear()
+		# 保留已选骰：追加曜彩骰不会改变 _need，旧选择仍是合法选择；
+		# 演出结束后的 refresh 会自动补入命定骰（若掷出命定面）
 		_human_active = false   # 演出期间锁定输入，避免动画中点选/确认
 		refresh()
 		if not await _animate_yaocai(0):
@@ -1222,6 +1736,8 @@ func _on_yc_use() -> void:
 			return
 		_human_active = battle.winner < 0
 		refresh()
+		if _lan_host:
+			_lan_publish("yaocai", {"active": 0, "phase": _phase, "awaiting": true})
 
 func _hide_yc_popup() -> void:
 	yc_popup.visible = false
@@ -1234,6 +1750,21 @@ func _on_reroll() -> void:
 	if not _human_active or battle.winner >= 0:
 		return
 	if _phase != "attack" or battle.rerolls_left(0) <= 0 or _sel.size() < 1:
+		return
+	_close_glossary()
+	if _lan != null and not _lan_host:
+		if _lan_action_pending:
+			return
+		var ids: Array = []
+		for d in _sel:
+			ids.append(int(d.id))
+		var seq := _lan.send_action({"type": LanProtocol.ACTION_REROLL, "phase": _phase, "die_ids": ids})
+		if seq <= 0:
+			info_label.text = "[center]联机动作发送失败，请重试[/center]"
+			return
+		_lan_pending_seq = seq
+		_lan_pending_kind = LanProtocol.ACTION_REROLL
+		_lan_action_pending = true
 		return
 	var picks: Array = battle.do_reroll(0, _sel.duplicate())
 	if picks.is_empty():
@@ -1254,13 +1785,34 @@ func _on_reroll() -> void:
 		return
 	_human_active = battle.winner < 0
 	refresh()
+	if _lan_host:
+		_lan_publish("reroll", {"active": 0, "phase": _phase, "awaiting": true})
 
 func _on_confirm() -> void:
 	if not _human_active:
 		return
+	_close_glossary()
 	if not _selection_ready():
 		info_label.text = "[center]%s[/center]" % (
 			("必须恰好选 %d 颗！" % _need) if _need > 0 else "至少选 1 颗！")
+		return
+	if _lan != null and not _lan_host:
+		if _lan_action_pending:
+			return
+		var ids: Array = []
+		for d in _sel:
+			ids.append(int(d.id))
+		var seq := _lan.send_action({"type": LanProtocol.ACTION_COMMIT, "phase": _phase, "die_ids": ids})
+		if seq <= 0:
+			info_label.text = "[center]联机动作发送失败，请重试[/center]"
+			return
+		_lan_pending_seq = seq
+		_lan_pending_kind = LanProtocol.ACTION_COMMIT
+		_lan_action_pending = true
+		_human_active = false
+		# 等主机 ACK 后再 _phase_done；被拒绝时恢复输入，避免客机软锁。
+		_phase_done = false
+		refresh()
 		return
 	if not battle.commit_selection(0, _phase, _sel.duplicate()):
 		info_label.text = "[center]提交失败，请重新选择[/center]"
@@ -1268,6 +1820,8 @@ func _on_confirm() -> void:
 	_human_active = false   # 立即锁输入：commit 可能有瞬伤，避免同一帧双击二次提交
 	_phase_done = true
 	refresh()
+	if _lan_host:
+		_lan_publish("commit", {"active": -1, "phase": _phase})
 
 # 掉血反馈：Battle.damage() 每次扣血都往 battle.hits 记一笔，refresh 时消费新增事件。
 # 主伤害/连击/反击/瞬伤/荆棘/中毒共用同一套闪红+飘字，非主伤害额外标注来源

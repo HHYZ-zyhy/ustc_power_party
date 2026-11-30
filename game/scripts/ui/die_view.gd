@@ -217,8 +217,9 @@ func set_selected(on: bool) -> void:
 	if _selected == on:
 		return
 	_selected = on
+	# 选中/取消必然切换 base/selected 材质，_apply_material 已补一帧渲染；
+	# 这里不再额外 arm_render（旧实现会重复触发一次 UPDATE_ONCE）
 	_apply_outline()
-	_arm_render()
 
 func set_locked(on: bool) -> void:
 	if _locked == on:
