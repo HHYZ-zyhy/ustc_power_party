@@ -3,10 +3,22 @@ extends RefCounted
 
 const CHAIN := [4, 6, 8, 12]
 
+# 快照/网络动作使用稳定 id：restore 后复用原 Die 对象，selection 与 UI 缓存都靠它映射。
+static var _next_id: int = 1
+
+var id: int = 0
 var sides: int = 6
 var value: int = 0
 var yaocai: String = ""
 var face: int = -1
+
+func _init() -> void:
+	id = _next_id
+	_next_id += 1
+
+static func reserve_id(value: int) -> void:
+	if value >= _next_id:
+		_next_id = value + 1
 
 func is_yaocai() -> bool:
 	return yaocai != ""

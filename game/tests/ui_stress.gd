@@ -3,16 +3,18 @@ extends SceneTree
 # UI 压力测试：完整 UI 对局 + select↔battle 场景往返，检查节点/孤儿节点/Tween 泄漏
 # 用法：
 #   godot --headless --path . -s res://tests/ui_stress.gd -- --mode=lifecycle --cycles=20
-#   godot --path . -s res://tests/ui_stress.gd -- --games=2 --cycles=20 --time-scale=10
+#   godot --path . -s res://tests/ui_stress.gd -- --games=30 --cycles=100
 # 参数（OS.get_cmdline_user_args，格式 --key=value）：
-#   --games=30        完整 UI 对局数（仅 full 模式跑）
-#   --cycles=100      select↔battle 场景往返次数（两种模式都跑）
-#   --time-scale=10   full 模式对局快进倍率，结束时复位 1.0
+#   --games=10        完整 UI 对局数（仅 full 模式跑；深度压力可传 30）
+#   --cycles=50       select↔battle 场景往返次数（两种模式都跑；深度压力可传 100）
+#   --time-scale=60   full 模式对局快进倍率，结束时复位 1.0
 #   --mode=full       full=开窗跑完整对局；lifecycle=可无头，只跑场景往返
 #   --timeout=60      单局超时秒数（真实时间，不受 time_scale 影响）
 #   --settle=5        每轮释放场景后的收尾帧数
 # 说明：与 ui_play.gd 不同，这里不用固定帧数上限，而是"超过 N 秒未结束即判失败"，
 # 因为窗口模式与不同机器的帧率差异大，固定帧数会误杀慢机器。
+
+const UiDriver = preload("res://tests/ui_driver.gd")
 
 var _fails: int = 0
 var _checks: int = 0
@@ -87,7 +89,7 @@ func _run_one_game(no: int) -> void:
 		if ui.summary_view.visible:
 			break
 		if ui.battle != null and ui.battle.winner < 0 and ui._human_active:
-			_click_human(ui)
+			UiDriver.click(ui, _frame_seq)
 		if Time.get_ticks_msec() - t0 > timeout_ms:
 			timed_out = true
 			break
@@ -108,26 +110,6 @@ func _run_one_game(no: int) -> void:
 		await process_frame
 	_games_done += 1
 	print("  [对局 %d] winner=%d round=%d 用时=%.1fs" % [no, winner, round_n, elapsed])
-
-# 假人点击：规则与 ui_play.gd 一致（必要时曜彩 → 进攻期重投 → 选满/选一颗后确认）
-func _click_human(ui: Node) -> void:
-	if ui._phase != "" and not ui.battle.players[0].yc_rolled \
-			and ui.battle.yaocai_usable(0, ui._phase) and _frame_seq % 5 == 2:
-		ui._on_yc()
-		ui._on_yc_use()
-	elif ui._phase == "attack" and ui.battle.rerolls_left(0) > 0 \
-			and _frame_seq % 5 == 0 and ui._sel.is_empty():
-		ui._sel.append(ui.battle.players[0].dice[0])
-		ui._on_reroll()
-	else:
-		ui._sel.clear()
-		var dice: Array = ui.battle.players[0].dice
-		if ui._need > 0:
-			for i in range(mini(ui._need, dice.size())):
-				ui._sel.append(dice[i])
-		elif dice.size() > 0:
-			ui._sel.append(dice[0])
-		ui._on_confirm()
 
 # ---------- 场景往返 ----------
 
@@ -268,9 +250,9 @@ func _release(node: Node) -> void:
 
 func _parse_args() -> Dictionary:
 	var out := {
-		"games": 30,
-		"cycles": 100,
-		"time_scale": 10.0,
+		"games": 10,
+		"cycles": 50,
+		"time_scale": 60.0,
 		"mode": "full",
 		"timeout": 60.0,
 		"settle": 5,

@@ -12,24 +12,13 @@ var _checks: int = 0
 var _fails: int = 0
 var _args: Dictionary = {}
 
-# 仅用于测试动作选择的确定性 LCG（不是游戏随机数；游戏掷骰仍走 GameRng/Crypto）
-class Lcg:
-	var _s: int
-
-	func _init(seed: int) -> void:
-		_s = seed
-
-	func next(n: int) -> int:
-		if n <= 0:
-			return 0
-		_s = (_s * 1103515245 + 12345) & 0x7fffffff
-		return (_s >> 8) % n
+const TestLcg = preload("res://tests/test_lcg.gd")
 
 class RandomCtrl:
-	var _lcg: Lcg
+	var _lcg
 
 	func _init(seed: int) -> void:
-		_lcg = Lcg.new(seed)
+		_lcg = TestLcg.new(seed)
 
 	func choose_yaocai(_p: Dictionary, _phase: String) -> bool:
 		return _lcg.next(2) == 0

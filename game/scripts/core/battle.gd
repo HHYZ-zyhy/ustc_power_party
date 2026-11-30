@@ -2,7 +2,8 @@ class_name Battle
 extends RefCounted
 
 # 分步回合 API：round_open → (yaocai/reroll/commit_selection × 攻防) → settle → round_close
-# 同步对局（模拟）用 driver.gd 编排；人类对局由 battle_ui.gd 异步编排
+# 同步对局（模拟）用 driver.gd 编排；人类/LAN 对局由 battle_ui.gd 异步编排。
+# snapshot()/restore_snapshot() 只传纯数据，供 LAN 主机广播/客机恢复（客机可做视图置换）。
 
 var players: Array = []
 var round: int = 1
@@ -24,19 +25,23 @@ var hits: Array = []
 var _settled: bool = false
 var _closed: bool = false
 
+const SNAPSHOT_VERSION := 1
+
 func _valid_idx(idx: int) -> bool:
 	return idx >= 0 and idx < players.size()
 
 func _make_player(char_id: String, yc_name: String) -> Dictionary:
 	var cfg: Dictionary = GameData.CHARACTERS[char_id]
 	var dice: Array = []
+	# pool 允许省略 0 颗的骰型（新增角色时常见写法）；与 select_ui._pool_text 一样用 .get 兜底，
+	# 避免缺键时 _make_player 直接裸下标崩溃
 	for sides in Die.CHAIN:
-		for i in range(cfg.pool[sides]):
+		for i in range(int(cfg.pool.get(sides, 0))):
 			var d := Die.new()
 			d.sides = sides
 			dice.append(d)
 	return {
-		"cfg": cfg, "hp": cfg.hp, "hp_max": cfg.hp, "dice": dice,
+		"char_id": char_id, "cfg": cfg, "hp": cfg.hp, "hp_max": cfg.hp, "dice": dice,
 		"atk_perm": 0, "def_perm": 0, "atk_set": -1,
 		"strength": [], "toughness": 0, "thorns": 0, "poison": 0,
 		"field": false, "counter_round": false, "def_pending": 0, "counter_pending": false,
@@ -84,11 +89,243 @@ func setup(char_ids: Array, yc_names: Array, rng_obj: GameRng) -> bool:
 	attacker = rng.coin_flip()
 	return true
 
-# 普通骰总数：攻/防等级上限与选骰数封顶的唯一口径
+# ---------------- 网络快照：只含普通数据，不序列化 cfg/rng ----------------
+
+func _snapshot_die(d: Die) -> Dictionary:
+	return {"id": int(d.id), "sides": int(d.sides), "value": int(d.value),
+		"yaocai": d.yaocai, "face": int(d.face)}
+
+func _snapshot_ctx(ctx: Dictionary) -> Dictionary:
+	var ids: Array = []
+	for d in ctx.get("sel", []):
+		ids.append(int(d.id))
+	return {
+		"flags": ctx.get("flags", {}).duplicate(true),
+		"sel_ids": ids,
+		"values": ctx.get("values", []).duplicate(true),
+		"atk_value": int(ctx.get("atk_value", 0)),
+		"bonus": int(ctx.get("bonus", 0)),
+		"face_points": int(ctx.get("face_points", 0)),
+	}
+
+func snapshot() -> Dictionary:
+	if players.size() != 2:
+		return {}
+	# 先收集全部 Die：player.dice、player.sel 与两个 ctx.sel 可能引用同一批对象，
+	# round_close 后还可能保留“已从 dice 移除但仍在 sel/ctx”的曜彩骰。
+	var all := {}
+	for p in players:
+		for d in p.dice:
+			all[int(d.id)] = d
+		for d in p.sel:
+			all[int(d.id)] = d
+	for ctx in [_ctx_a, _ctx_d]:
+		for d in ctx.get("sel", []):
+			all[int(d.id)] = d
+	var dice_rows: Array = []
+	var ids: Array = all.keys()
+	ids.sort()
+	for id in ids:
+		dice_rows.append(_snapshot_die(all[id]))
+	var player_rows: Array = []
+	for p in players:
+		var dice_ids: Array = []
+		var sel_ids: Array = []
+		for d in p.dice:
+			dice_ids.append(int(d.id))
+		for d in p.sel:
+			sel_ids.append(int(d.id))
+		player_rows.append({
+			"char_id": str(p.char_id),
+			"hp": int(p.hp), "hp_max": int(p.hp_max),
+			"atk_perm": int(p.atk_perm), "def_perm": int(p.def_perm), "atk_set": int(p.atk_set),
+			"strength": p.strength.duplicate(true),
+			"toughness": int(p.toughness), "thorns": int(p.thorns), "poison": int(p.poison),
+			"field": bool(p.field), "counter_round": bool(p.counter_round),
+			"def_pending": int(p.def_pending), "counter_pending": bool(p.counter_pending),
+			"unyielding_round": bool(p.unyielding_round), "unyielding_used": bool(p.unyielding_used),
+			"leap_perm": bool(p.leap_perm), "leap_round": bool(p.leap_round),
+			"yc_name": str(p.yc_name), "yc_uses": int(p.yc_uses), "yc_rolled": bool(p.yc_rolled),
+			"yc_triggered": int(p.yc_triggered), "accum": int(p.accum),
+			"face_counts": p.face_counts.duplicate(true),
+			"dice_ids": dice_ids, "sel_ids": sel_ids,
+			"rerolls": int(p.rerolls), "rolled": bool(p.rolled), "hack_pending": bool(p.hack_pending),
+		})
+	return {
+		"version": SNAPSHOT_VERSION,
+		"round": int(round), "attacker": int(attacker), "winner": int(winner),
+		"players": player_rows, "dice": dice_rows,
+		"stats": stats.duplicate(true), "log": log.duplicate(), "hits": hits.duplicate(true),
+		"atk_value": int(atk_value), "def_value": int(def_value),
+		"_settled": _settled, "_closed": _closed,
+		"ctx_a": _snapshot_ctx(_ctx_a), "ctx_d": _snapshot_ctx(_ctx_d),
+	}
+
+func _restore_ctx(src: Variant, dice_by_id: Dictionary) -> Variant:
+	if typeof(src) != TYPE_DICTIONARY:
+		return null
+	var ctx := _empty_ctx()
+	ctx.flags = (src.get("flags", {}) as Dictionary).duplicate(true)
+	var ids: Array = src.get("sel_ids", [])
+	for raw_id in ids:
+		var id := int(raw_id)
+		if not dice_by_id.has(id):
+			return null
+		ctx.sel.append(dice_by_id[id])
+	ctx.values = (src.get("values", []) as Array).duplicate(true)
+	ctx.atk_value = int(src.get("atk_value", 0))
+	ctx.bonus = int(src.get("bonus", 0))
+	ctx.face_points = int(src.get("face_points", 0))
+	return ctx
+
+func _swap_log_view(text: String) -> String:
+	# 客机视图置换后，log 里的 player0/player1 与 p0/p1 也要跟着换，
+	# 否则战报会把“你/敌方”标反；先换 playerN，再换 pN，避免二次替换。
+	var s := text
+	s = s.replace("player0", "__P0__").replace("player1", "player0").replace("__P0__", "player1")
+	s = s.replace("p0", "__p0__").replace("p1", "p0").replace("__p0__", "p1")
+	return s
+
+func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
+	if view_idx < 0 or view_idx > 1:
+		return false
+	if int(data.get("version", -1)) != SNAPSHOT_VERSION:
+		return false
+	var src_players: Array = data.get("players", [])
+	var src_dice: Array = data.get("dice", [])
+	var src_stats: Array = data.get("stats", [])
+	if src_players.size() != 2 or src_stats.size() != 2:
+		return false
+
+	# 先校验并建立 id -> Die 映射，全部成功后才改当前 Battle，避免坏快照污染现有状态。
+	var existing := {}
+	if players.size() == 2:
+		for p in players:
+			for d in p.dice:
+				existing[int(d.id)] = d
+			for d in p.sel:
+				existing[int(d.id)] = d
+	var dice_by_id := {}
+	for row in src_dice:
+		if typeof(row) != TYPE_DICTIONARY:
+			return false
+		var did := int(row.get("id", -1))
+		if did <= 0 or dice_by_id.has(did):
+			return false
+		var sides := int(row.get("sides", 0))
+		if not Die.CHAIN.has(sides):
+			return false
+		var yc := str(row.get("yaocai", ""))
+		if yc != "" and not GameData.YAOCAI.has(yc):
+			return false
+		var face := int(row.get("face", -1))
+		if yc != "":
+			var faces: Array = GameData.YAOCAI[yc].faces
+			if face < -1 or face >= faces.size():
+				return false
+		elif face != -1:
+			return false
+		var value := int(row.get("value", 0))
+		if value < 0 or (yc == "" and value > sides):
+			return false
+		if yc != "" and face >= 0 and value != int(GameData.YAOCAI[yc].faces[face].points):
+			return false
+		var d: Die = existing.get(did, null)
+		if d == null:
+			d = Die.new()
+			Die.reserve_id(did)
+			d.id = did
+		d.sides = sides
+		d.value = value
+		d.yaocai = yc
+		d.face = face
+		dice_by_id[did] = d
+
+	var new_players: Array = []
+	for view_i in range(2):
+		var src_i: int = view_idx if view_i == 0 else 1 - view_idx
+		var sp: Dictionary = src_players[src_i]
+		var char_id := str(sp.get("char_id", ""))
+		if not GameData.CHARACTERS.has(char_id):
+			return false
+		var yc_name := str(sp.get("yc_name", ""))
+		if yc_name != "" and not GameData.YAOCAI.has(yc_name):
+			return false
+		var p := _make_player(char_id, yc_name)
+		var fields := ["hp", "hp_max", "atk_perm", "def_perm", "atk_set", "toughness",
+			"thorns", "poison", "def_pending", "yc_uses", "yc_triggered", "accum",
+			"rerolls", "field", "counter_round", "counter_pending", "unyielding_round",
+			"unyielding_used", "leap_perm", "leap_round", "yc_rolled", "rolled", "hack_pending"]
+		for f in fields:
+			if sp.has(f):
+				p[f] = sp[f]
+		p.strength = (sp.get("strength", []) as Array).duplicate(true)
+		p.face_counts = (sp.get("face_counts", {1: 0, 4: 0}) as Dictionary).duplicate(true)
+		var dice_arr: Array = []
+		for raw_id in sp.get("dice_ids", []):
+			var did := int(raw_id)
+			if not dice_by_id.has(did):
+				return false
+			dice_arr.append(dice_by_id[did])
+		p.dice = dice_arr
+		var sel_arr: Array = []
+		for raw_id in sp.get("sel_ids", []):
+			var did := int(raw_id)
+			if not dice_by_id.has(did):
+				return false
+			sel_arr.append(dice_by_id[did])
+		p.sel = sel_arr
+		new_players.append(p)
+
+	var ctx_a: Variant = _restore_ctx(data.get("ctx_a", {}), dice_by_id)
+	var ctx_d: Variant = _restore_ctx(data.get("ctx_d", {}), dice_by_id)
+	if ctx_a == null or ctx_d == null:
+		return false
+	var new_stats: Array = [
+		(src_stats[view_idx] as Dictionary).duplicate(true),
+		(src_stats[1 - view_idx] as Dictionary).duplicate(true),
+	]
+	var new_hits: Array = []
+	for h in data.get("hits", []):
+		var row: Dictionary = (h as Dictionary).duplicate(true)
+		if view_idx == 1:
+			row["target"] = 1 - int(row.get("target", 0))
+		new_hits.append(row)
+	var new_log: Array = []
+	for line in data.get("log", []):
+		var s := str(line)
+		new_log.append(_swap_log_view(s) if view_idx == 1 else s)
+	var new_winner := int(data.get("winner", -1))
+	var new_attacker := int(data.get("attacker", 0))
+	if view_idx == 1:
+		if new_winner == 0 or new_winner == 1:
+			new_winner = 1 - new_winner
+		new_attacker = 1 - new_attacker
+	if new_attacker < 0 or new_attacker > 1:
+		return false
+
+	players = new_players
+	stats = new_stats
+	hits = new_hits
+	log = new_log
+	round = maxi(1, int(data.get("round", 1)))
+	attacker = new_attacker
+	winner = new_winner
+	atk_value = int(data.get("atk_value", 0))
+	def_value = int(data.get("def_value", 0))
+	_settled = bool(data.get("_settled", false))
+	_closed = bool(data.get("_closed", false))
+	_ctx_a = ctx_a
+	_ctx_d = ctx_d
+	return true
+
+# 普通骰总数：攻/防等级上限与选骰数封顶的唯一口径。
+# 只统计 Die.CHAIN 中的骰型（与 _make_player 建骰口径一致）；pool 缺键按 0 处理，
+# 未知键不计入，避免数据写错时等级上限与实际骰数不一致。
 static func pool_count(p: Dictionary) -> int:
 	var n := 0
-	for k in p.cfg.pool:
-		n += p.cfg.pool[k]
+	for sides in Die.CHAIN:
+		n += int(p.cfg.pool.get(sides, 0))
 	return n
 
 func atk_eff(p: Dictionary) -> int:
@@ -279,6 +516,8 @@ func yaocai_reason(idx: int, phase: String) -> String:
 				return "第%d回合起" % use.n
 			return ""
 		"round_le":
+			if phase_txt != "":
+				return phase_txt
 			if round > use.n:
 				return "仅前%d回合" % use.n
 			return ""
@@ -371,20 +610,29 @@ func is_mingding(d: Die) -> bool:
 	return false
 
 func _enforce_mingding(p: Dictionary, sel: Array, count: int) -> Array:
+	# 命定骰全部强制入选；等级截断只允许牺牲非命定骰（当前每回合最多 1 颗曜彩骰，
+	# 多命定 + count 过小的数据组合不可达；真出现时保留全部命定，不互相挤掉）
 	for d in p.dice:
 		if is_mingding(d) and not sel.has(d):
 			sel.append(d)
-			if count > 0 and sel.size() > count:
-				var worst: Die = null
-				for cand in sel:
-					if cand != d and (worst == null or cand.value < worst.value):
-						worst = cand
-				sel.erase(worst)
+	if count > 0:
+		while sel.size() > count:
+			var worst: Die = null
+			for cand in sel:
+				if is_mingding(cand):
+					continue
+				if worst == null or cand.value < worst.value:
+					worst = cand
+			if worst == null:
+				break
+			sel.erase(worst)
 	return sel
 
 func commit_selection(idx: int, phase: String, sel_in: Array) -> bool:
 	if not _valid_idx(idx):
 		return false
+	# 注：KO 后本入口仍接受提交（keywords `_t_ko_commit_stop` 用它验证“被击倒方 commit 不结算效果”），
+	# 但下方曜彩面/攻防被动/瞬伤等所有效果都由 winner<0 守卫跳过；不要误加入口级 KO 拒绝。
 	if phase != "attack" and phase != "defense":
 		return false
 	if phase != ("attack" if idx == attacker else "defense"):
@@ -471,6 +719,10 @@ func commit_selection(idx: int, phase: String, sel_in: Array) -> bool:
 						if winner >= 0:
 							break
 						apply_fx(fx, p, idx, opp, ctx)
+			# sum_ge 效果若写入 ctx.bonus（未来数据带 atk_add），重算一次，保证 commit 的
+			# atk_value 与 settle 用同一 bonus 口径；当前网安只有 def_level_add/counter，数值不变
+			atk_value = dice_sum(sel) + strength_total(p) + int(ctx.get("bonus", 0))
+			ctx.atk_value = atk_value
 		_ctx_a = ctx
 	else:
 		def_value = dice_sum(sel) + p.toughness + ctx.get("bonus", 0)
