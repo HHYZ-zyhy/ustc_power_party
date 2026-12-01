@@ -3,13 +3,23 @@ extends Control
 # 选卡界面：1 角色 + 1 曜彩骰（化学与材料科学学院无曜彩骰）
 # 初始不选中任何项；选中角色后自动选其推荐曜彩（Excel H 列，仍可手动改选）
 # 上一局结束后返回时，从 GameStateData 恢复上次的角色/曜彩选择
+# 深夜实验室视觉：角色卡/曜彩按钮在运行时按版式生成；联机/单机逻辑沿用当前版本。
+
+const CYAN := Color(0.31, 0.89, 1.0)
+const AMBER := Color(1.0, 0.706, 0.329)
+const CARD_SIZE := Vector2(296, 226)
+const CARD_ACCENTS := [
+	Color(0.31, 0.89, 1.0), Color(0.54, 0.48, 1.0), Color(0.37, 0.78, 1.0),
+	Color(0.48, 0.89, 0.77), Color(1.0, 0.71, 0.33), Color(0.77, 0.55, 1.0),
+	Color(1.0, 0.42, 0.51), Color(0.27, 0.84, 0.63), Color(0.44, 0.66, 1.0),
+	Color(1.0, 0.62, 0.39), Color(0.61, 0.89, 0.42), Color(0.88, 0.75, 0.38),
+]
 
 var _char_btns := {}
 var _yc_btns := {}
 var _sel_char: String = ""
 var _sel_yc: String = ""
 var _starting: bool = false
-var _styles: ButtonStyles
 var _lan_btn: Button
 var _net_bar: Label
 var _lan_dim: ColorRect
@@ -22,13 +32,251 @@ var _lan_close_btn: Button
 var _lan_disconnect_btn: Button
 var _lan_status: Label
 var _lan_host_hint: Label
+var _lan_hint_scroll: ScrollContainer
 var _lan_bound_session: LanSession
+# 单机/联机共用同一个场景：只有从「好友对决」进入或已有联机会话时才显示联机入口/状态行。
+var _lan_mode: bool = false
+var _selection_locked: bool = false
+var _countdown_layer: Control
+var _countdown_label: Label
+var _countdown_sub: Label
+var _countdown_tick_timer: Timer
+var _countdown_until_msec: int = 0
 
 @onready var chars_grid: GridContainer = %CharsGrid
 @onready var ycs_grid: GridContainer = %YcsGrid
 @onready var info_label: RichTextLabel = %InfoLabel
 @onready var start_btn: Button = %StartBtn
 var glossary: GlossaryPanel
+
+func _flat(bg: Color, border: Color, width: int, radius: int) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(width)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = 16.0
+	sb.content_margin_right = 16.0
+	sb.content_margin_top = 8.0
+	sb.content_margin_bottom = 8.0
+	return sb
+
+# 主操作按钮：琥珀底 + 暖色辉光；禁用时退为暗色
+func _style_primary(b: Button, enabled: bool) -> void:
+	var on := _flat(AMBER, AMBER, 1, 12)
+	on.shadow_color = Color(AMBER.r, AMBER.g, AMBER.b, 0.30)
+	on.shadow_size = 10
+	var hover := _flat(AMBER.lightened(0.12), Color(1.0, 0.86, 0.55), 1, 12)
+	hover.shadow_color = on.shadow_color
+	hover.shadow_size = 10
+	var pressed := _flat(AMBER.darkened(0.14), AMBER, 1, 12)
+	var off := _flat(Color(0.10, 0.11, 0.15), Color(0.21, 0.24, 0.31), 1, 12)
+	b.add_theme_stylebox_override("normal", on if enabled else off)
+	b.add_theme_stylebox_override("hover", hover if enabled else off)
+	b.add_theme_stylebox_override("pressed", pressed if enabled else off)
+	b.add_theme_stylebox_override("disabled", off)
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	var col: Color = Color(0.07, 0.06, 0.03) if enabled else ButtonStyles.TEXT_DIS
+	b.add_theme_color_override("font_color", col)
+	b.add_theme_color_override("font_hover_color", col)
+	b.add_theme_color_override("font_pressed_color", col)
+	b.add_theme_color_override("font_disabled_color", ButtonStyles.TEXT_DIS)
+
+# 次级操作按钮：暗底 + 全息青描边
+func _style_outline(b: Button) -> void:
+	var normal := _flat(Color(0.055, 0.082, 0.133, 0.85), Color(CYAN.r, CYAN.g, CYAN.b, 0.45), 1, 10)
+	var hover := _flat(Color(0.075, 0.11, 0.17, 0.95), CYAN, 1, 10)
+	var pressed := _flat(Color(0.04, 0.06, 0.10, 1.0), CYAN, 1, 10)
+	b.add_theme_stylebox_override("normal", normal)
+	b.add_theme_stylebox_override("hover", hover)
+	b.add_theme_stylebox_override("pressed", pressed)
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	b.add_theme_color_override("font_color", Color(0.62, 0.86, 0.96))
+	b.add_theme_color_override("font_hover_color", CYAN)
+	b.add_theme_color_override("font_pressed_color", CYAN)
+	b.add_theme_color_override("font_disabled_color", ButtonStyles.TEXT_DIS)
+
+# 选中卡：青边 + 辉光，并显示右上角「已选」角标
+func _apply_card_style(b: Button, selected: bool) -> void:
+	var accent: Color = b.get_meta("accent", CYAN)
+	var bg := Color(0.052, 0.078, 0.133, 0.90)
+	var border := Color(0.10, 0.16, 0.26)
+	var width := 1
+	if selected:
+		bg = Color(0.06, 0.10, 0.16, 0.96)
+		border = CYAN
+		width = 2
+	var normal := _flat(bg, border, width, 12)
+	var hover := _flat(bg.lightened(0.06), accent, 1, 12)
+	if selected:
+		normal.shadow_color = Color(CYAN.r, CYAN.g, CYAN.b, 0.30)
+		normal.shadow_size = 10
+		hover = _flat(bg.lightened(0.06), CYAN, 2, 12)
+		hover.shadow_color = normal.shadow_color
+		hover.shadow_size = 10
+	var pressed := _flat(bg.darkened(0.10), border, width, 12)
+	b.add_theme_stylebox_override("normal", normal)
+	b.add_theme_stylebox_override("hover", hover)
+	b.add_theme_stylebox_override("pressed", pressed)
+	b.add_theme_stylebox_override("disabled", normal)
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	var tag: Variant = b.get_meta("sel_tag", null)
+	if tag is Control and is_instance_valid(tag):
+		(tag as Control).visible = selected
+
+# 角色卡：左侧院系色条 + 徽章 + 名称 + 生命/攻击/防御三条属性
+func _make_char_card(id: String, cfg: Dictionary, accent: Color) -> Button:
+	var b := Button.new()
+	b.text = ""
+	b.custom_minimum_size = CARD_SIZE
+	b.set_meta("accent", accent)
+	b.pressed.connect(_on_char.bind(id))
+
+	var bar := ColorRect.new()
+	bar.color = accent
+	bar.position = Vector2(0, 12)
+	bar.size = Vector2(6, CARD_SIZE.y - 24)
+	bar.mouse_filter = MOUSE_FILTER_IGNORE
+	b.add_child(bar)
+
+	var badge := Panel.new()
+	badge.position = Vector2(22, 22)
+	badge.size = Vector2(54, 54)
+	badge.mouse_filter = MOUSE_FILTER_IGNORE
+	badge.add_theme_stylebox_override("panel",
+		_flat(Color(accent.r, accent.g, accent.b, 0.16), Color(accent.r, accent.g, accent.b, 0.55), 1, 27))
+	b.add_child(badge)
+
+	var glyph := Label.new()
+	glyph.text = str(cfg.name).substr(0, 1)
+	glyph.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	glyph.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	glyph.add_theme_font_size_override("font_size", 30)
+	glyph.add_theme_color_override("font_color", accent)
+	glyph.mouse_filter = MOUSE_FILTER_IGNORE
+	glyph.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	badge.add_child(glyph)
+
+	var name_lab := Label.new()
+	name_lab.text = str(cfg.name)
+	name_lab.position = Vector2(86, 22)
+	name_lab.size = Vector2(CARD_SIZE.x - 112, 54)
+	name_lab.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	name_lab.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
+	name_lab.add_theme_font_size_override("font_size", 20)
+	name_lab.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	name_lab.mouse_filter = MOUSE_FILTER_IGNORE
+	b.add_child(name_lab)
+
+	var stats := VBoxContainer.new()
+	stats.position = Vector2(26, 88)
+	stats.size = Vector2(CARD_SIZE.x - 52, CARD_SIZE.y - 104)
+	stats.add_theme_constant_override("separation", 2)
+	stats.mouse_filter = MOUSE_FILTER_IGNORE
+	b.add_child(stats)
+	_add_stat_row(stats, "生命", str(cfg.hp), Color(1.0, 0.42, 0.51), clampf(float(cfg.hp) / 36.0, 0.0, 1.0))
+	_add_stat_row(stats, "攻击", _atk_text(cfg), AMBER, clampf(float(cfg.atk) / 8.0, 0.0, 1.0))
+	_add_stat_row(stats, "防御", str(cfg.def), Color(0.37, 0.784, 1.0), clampf(float(cfg.def) / 6.0, 0.0, 1.0))
+
+	var tag_sb := _flat(Color(CYAN.r, CYAN.g, CYAN.b, 0.16), CYAN, 1, 6)
+	tag_sb.content_margin_left = 10.0
+	tag_sb.content_margin_right = 10.0
+	tag_sb.content_margin_top = 3.0
+	tag_sb.content_margin_bottom = 3.0
+	var tag := PanelContainer.new()
+	tag.add_theme_stylebox_override("panel", tag_sb)
+	tag.anchor_left = 1.0
+	tag.anchor_right = 1.0
+	tag.offset_left = -82.0
+	tag.offset_right = -16.0
+	tag.offset_top = 14.0
+	tag.offset_bottom = 44.0
+	tag.mouse_filter = MOUSE_FILTER_IGNORE
+	var tag_lab := Label.new()
+	tag_lab.text = "已选"
+	tag_lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tag_lab.add_theme_font_size_override("font_size", 15)
+	tag_lab.add_theme_color_override("font_color", CYAN)
+	tag_lab.mouse_filter = MOUSE_FILTER_IGNORE
+	tag.add_child(tag_lab)
+	b.add_child(tag)
+	b.set_meta("sel_tag", tag)
+
+	_apply_card_style(b, false)
+	return b
+
+func _add_stat_row(parent: VBoxContainer, caption: String, value: String, color: Color, frac: float) -> void:
+	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", 2)
+	row.mouse_filter = MOUSE_FILTER_IGNORE
+	var line := HBoxContainer.new()
+	line.mouse_filter = MOUSE_FILTER_IGNORE
+	var cap := Label.new()
+	cap.text = caption
+	cap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cap.add_theme_font_size_override("font_size", 15)
+	cap.add_theme_color_override("font_color", Color(0.52, 0.58, 0.69))
+	cap.mouse_filter = MOUSE_FILTER_IGNORE
+	var val := Label.new()
+	val.text = value
+	val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	val.add_theme_font_size_override("font_size", 22)
+	val.add_theme_color_override("font_color", color)
+	val.mouse_filter = MOUSE_FILTER_IGNORE
+	line.add_child(cap)
+	line.add_child(val)
+	row.add_child(line)
+	var track := Control.new()
+	track.custom_minimum_size = Vector2(0, 4)
+	track.mouse_filter = MOUSE_FILTER_IGNORE
+	var track_bg := ColorRect.new()
+	track_bg.color = Color(1.0, 1.0, 1.0, 0.08)
+	track_bg.mouse_filter = MOUSE_FILTER_IGNORE
+	track_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	track.add_child(track_bg)
+	var fill := ColorRect.new()
+	fill.color = color
+	fill.mouse_filter = MOUSE_FILTER_IGNORE
+	fill.anchor_right = frac
+	fill.anchor_bottom = 1.0
+	track.add_child(fill)
+	row.add_child(track)
+	parent.add_child(row)
+
+# 曜彩骰按钮：选中琥珀描边发光；推荐项琥珀字；禁用变暗
+func _apply_dice_style(b: Button, selected: bool, disabled: bool, reco: bool) -> void:
+	var bg := Color(0.055, 0.082, 0.133)
+	var border := Color(0.10, 0.16, 0.26)
+	var width := 1
+	var text: Color = Color(0.80, 0.84, 0.90)
+	if disabled:
+		bg = Color(0.042, 0.055, 0.086)
+		border = Color(0.08, 0.11, 0.17)
+		text = ButtonStyles.TEXT_DIS
+	elif selected:
+		bg = Color(0.16, 0.12, 0.05)
+		border = AMBER
+		width = 2
+		text = AMBER
+	elif reco:
+		text = AMBER
+	var normal := _flat(bg, border, width, 10)
+	if selected:
+		normal.shadow_color = Color(AMBER.r, AMBER.g, AMBER.b, 0.26)
+		normal.shadow_size = 8
+	var hover := _flat(bg.lightened(0.07), border, width, 10)
+	if not disabled and not selected:
+		hover = _flat(bg.lightened(0.07), Color(CYAN.r, CYAN.g, CYAN.b, 0.55), 1, 10)
+	var pressed := _flat(bg.darkened(0.08), border, width, 10)
+	b.add_theme_stylebox_override("normal", normal)
+	b.add_theme_stylebox_override("hover", hover)
+	b.add_theme_stylebox_override("pressed", pressed)
+	b.add_theme_stylebox_override("disabled", normal)
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	b.add_theme_color_override("font_color", text)
+	b.add_theme_color_override("font_hover_color", text)
+	b.add_theme_color_override("font_pressed_color", text)
+	b.add_theme_color_override("font_disabled_color", ButtonStyles.TEXT_DIS)
 
 func _pool_text(cfg: Dictionary) -> String:
 	var parts: Array = []
@@ -45,27 +293,44 @@ func _atk_text(cfg: Dictionary) -> String:
 	return "?" if cfg.atk == 0 else str(cfg.atk)
 
 func _ready() -> void:
-	_styles = ButtonStyles.new()
+	# 起始页「好友对决」只置一次性标记；已有会话（再来一局回选卡）也按联机模式处理。
+	var prompt_lan := GameStateData.lan_prompt
+	GameStateData.lan_prompt = false
+	_lan_mode = prompt_lan
+	var existing: LanSession = LanSession.current
+	if existing != null and is_instance_valid(existing) and existing.role != "":
+		_lan_mode = true
+	var card_i := 0
 	for id in GameData.CHARACTERS.keys():
 		var cfg: Dictionary = GameData.CHARACTERS[id]
-		var b := Button.new()
-		b.text = "%s\n%d血 攻%s 防%d" % [cfg.name, cfg.hp, _atk_text(cfg), cfg.def]
-		b.custom_minimum_size = Vector2(220, 64)
-		b.pressed.connect(_on_char.bind(id))
+		var accent: Color = CARD_ACCENTS[card_i % CARD_ACCENTS.size()]
+		card_i += 1
+		var b := _make_char_card(id, cfg, accent)
 		chars_grid.add_child(b)
 		_char_btns[id] = b
 	for yc_name in GameData.YAOCAI.keys():
 		var b := Button.new()
-		b.text = yc_name
-		b.custom_minimum_size = Vector2(120, 40)
+		b.text = "◇ %s" % yc_name
+		# 11 个曜彩按 2 列排 6 行；44px 行高 + 6px 行距 = 294px，
+		# 落在 300px 滚动区内，最后一枚不需要滚动才能看到。
+		b.custom_minimum_size = Vector2(0, 44)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.add_theme_font_size_override("font_size", 20)
 		b.pressed.connect(_on_yc.bind(yc_name))
+		_apply_dice_style(b, false, true, false)
 		ycs_grid.add_child(b)
 		_yc_btns[yc_name] = b
 	start_btn.pressed.connect(_on_start)
+	_style_primary(start_btn, false)
+	var back_btn := get_node_or_null("%BackBtn") as Button
+	if back_btn != null:
+		back_btn.pressed.connect(_on_back)
 	glossary = GlossaryPanel.new()
 	add_child(glossary)
 	info_label.meta_clicked.connect(func(meta: Variant) -> void: glossary.open(str(meta)))
 	_build_lan_ui()
+	_build_countdown_ui()
 	# 从上一局返回时恢复上次选择；首次启动 GameStateData 为空，保持未选中角色/曜彩
 	if GameStateData.char_id != "" and GameData.CHARACTERS.has(GameStateData.char_id):
 		_sel_char = GameStateData.char_id
@@ -81,15 +346,35 @@ func _ready() -> void:
 	var s: LanSession = LanSession.current
 	if s != null and is_instance_valid(s) and s.role != "":
 		_bind_lan_session(s)
-		s.enter_lobby()
-		_update_lan_controls()
-		_sync_local_selection()
+		# 断线/结束信号可能在选卡场景加载前已经发出；_ready 绑定时补查一次，
+		# 否则会绑定一个已结束的会话，界面停在“联机中”且无法重新建房。
+		if s.has_ended():
+			_drop_lan_session()
+			_update_lan_controls()
+		else:
+			s.enter_lobby()
+			_update_lan_controls()
+			_sync_local_selection()
+	elif s != null and is_instance_valid(s):
+		# 只残留 role=="" 的空会话（例如战斗阶段连接失败后回到选卡）：直接摘除，
+		# 避免空节点继续占着 /root。
+		_drop_lan_session()
+	# 起始页「好友对决」只置一个一次性标记；这里统一打开同一套联机设置浮层。
+	if prompt_lan:
+		_open_lan_panel()
 
 func _refresh_chars() -> void:
 	for k in _char_btns:
-		_styles.apply(_char_btns[k], _sel_char != "" and k == _sel_char)
+		var b: Button = _char_btns[k]
+		_apply_card_style(b, _sel_char != "" and k == _sel_char)
+		b.disabled = _selection_locked
+	var pick := get_node_or_null("%PickCount") as Label
+	if pick != null:
+		pick.text = "共 %d 位 · 已选 %d" % [GameData.CHARACTERS.size(), 0 if _sel_char == "" else 1]
 
 func _on_char(id: String) -> void:
+	if _selection_locked:
+		return
 	if id == _sel_char:
 		return   # 重复点击已选角色不重置手动改选的曜彩
 	if not GameData.CHARACTERS.has(id):
@@ -104,6 +389,8 @@ func _on_char(id: String) -> void:
 	_sync_local_selection()
 
 func _on_yc(yc_name: String) -> void:
+	if _selection_locked:
+		return
 	if _sel_char == "" or not GameData.CHARACTERS.has(_sel_char):
 		return
 	if int(GameData.CHARACTERS[_sel_char].yc) == 0:
@@ -122,11 +409,12 @@ func _refresh_yc() -> void:
 	var reco: String = "" if no_char else str(cfg.yc_reco)
 	for k in _yc_btns:
 		var b: Button = _yc_btns[k]
-		b.disabled = disabled
-		b.text = ("★ %s" % k) if (not no_char and k == reco) else k
+		var off := disabled or _selection_locked
+		b.disabled = off
+		b.text = ("★ %s" % k) if (not no_char and k == reco) else ("◇ %s" % k)
 		b.tooltip_text = ("本角色推荐曜彩骰（Excel H 列推荐，不强制）" if (not no_char and k == reco) else "")
 		var selected: bool = not no_char and _sel_yc != "" and k == _sel_yc
-		_styles.apply(b, selected, disabled, not no_char and k == reco)
+		_apply_dice_style(b, selected, off, not no_char and k == reco)
 
 # Excel H 列推荐（gamedata.yc_reco）：仅展示给玩家参考，不强制
 func _reco_line(cfg: Dictionary) -> String:
@@ -144,7 +432,7 @@ func _can_start() -> bool:
 
 func _update_info() -> void:
 	start_btn.disabled = not _can_start()
-	_styles.apply_primary(start_btn, not start_btn.disabled)
+	_style_primary(start_btn, not start_btn.disabled)
 	if _sel_char == "" or not GameData.CHARACTERS.has(_sel_char):
 		info_label.text = (GlossaryPanel.kw_bbcode("请选择角色。\n选中角色后会自动选择该角色的推荐曜彩骰，可再手动更改。"))
 		_update_lan_controls()
@@ -161,17 +449,25 @@ func _build_lan_ui() -> void:
 	var box: VBoxContainer = start_btn.get_parent()
 	_net_bar = Label.new()
 	_net_bar.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_net_bar.add_theme_font_size_override("font_size", 22)
-	_net_bar.add_theme_color_override("font_color", ButtonStyles.GOLD)
-	_net_bar.visible = false
+	_net_bar.add_theme_font_size_override("font_size", 21)
+	_net_bar.add_theme_color_override("font_color", AMBER)
+	# 右侧面板只有约 522px 内容宽；16 字符昵称 + 双人状态必须换行，
+	# 否则 Label 最小宽度会把新选卡面板顶宽/越界。
+	_net_bar.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	# 极端宽字符（如 emoji 昵称）最多占三行；再多就省略，避免把右侧面板撑高。
+	_net_bar.max_lines_visible = 3
+	_net_bar.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_net_bar.visible = true
 	box.add_child(_net_bar)
 	box.move_child(_net_bar, start_btn.get_index())
 
 	_lan_btn = Button.new()
 	_lan_btn.text = "局域网联机"
-	_lan_btn.custom_minimum_size = Vector2(0, 48)
+	_lan_btn.custom_minimum_size = Vector2(0, 52)
+	_lan_btn.add_theme_font_size_override("font_size", 24)
+	_lan_btn.tooltip_text = "同一局域网内两人对战"
 	_lan_btn.pressed.connect(_open_lan_panel)
-	_styles.apply(_lan_btn, false)
+	_style_outline(_lan_btn)
 	box.add_child(_lan_btn)
 
 	_lan_dim = ColorRect.new()
@@ -187,10 +483,10 @@ func _build_lan_ui() -> void:
 	_lan_panel = PanelContainer.new()
 	_lan_panel.custom_minimum_size = Vector2(640, 0)
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.13, 0.14, 0.18, 1.0)
-	sb.border_color = Color(0.45, 0.48, 0.55)
-	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(12)
+	sb.bg_color = Color(0.043, 0.067, 0.114, 0.98)
+	sb.border_color = Color(0.20, 0.55, 0.70, 0.8)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(14)
 	sb.content_margin_left = 28.0
 	sb.content_margin_right = 28.0
 	sb.content_margin_top = 22.0
@@ -204,7 +500,8 @@ func _build_lan_ui() -> void:
 	var title := Label.new()
 	title.text = "局域网联机"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 30)
+	title.add_theme_font_size_override("font_size", 28)
+	title.add_theme_color_override("font_color", Color(0.93, 0.96, 1.0))
 	v.add_child(title)
 
 	_lan_nick = LineEdit.new()
@@ -212,8 +509,13 @@ func _build_lan_ui() -> void:
 	_lan_nick.max_length = LanProtocol.NICK_MAX
 	_lan_nick.text = LanProtocol.DEFAULT_NICK
 	_lan_addr = LineEdit.new()
-	_lan_addr.placeholder_text = "主机地址，例如 192.168.1.10 或 ::1"
-	_lan_addr.max_length = 64
+	_lan_addr.placeholder_text = "例如 192.168.1.10 或 [::1]"
+	_lan_addr.max_length = 96
+	for e in [_lan_nick, _lan_addr]:
+		e.add_theme_stylebox_override("normal", _flat(Color(0.04, 0.06, 0.10), Color(0.16, 0.22, 0.32), 1, 8))
+		e.add_theme_stylebox_override("focus", _flat(Color(0.05, 0.08, 0.12), CYAN, 1, 8))
+		e.add_theme_color_override("font_color", Color(0.85, 0.90, 0.97))
+		e.add_theme_color_override("font_placeholder_color", Color(0.40, 0.47, 0.58))
 	v.add_child(_make_lan_row("昵称", _lan_nick))
 	v.add_child(_make_lan_row("主机地址", _lan_addr))
 
@@ -224,24 +526,24 @@ func _build_lan_ui() -> void:
 	_lan_host_btn.custom_minimum_size = Vector2(0, 44)
 	_lan_host_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_lan_host_btn.pressed.connect(_on_lan_host)
-	_styles.apply_primary(_lan_host_btn, true)
+	_style_primary(_lan_host_btn, true)
 	_lan_join_btn = Button.new()
 	_lan_join_btn.text = "加入主机"
 	_lan_join_btn.custom_minimum_size = Vector2(0, 44)
 	_lan_join_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_lan_join_btn.pressed.connect(_on_lan_join)
-	_styles.apply(_lan_join_btn, false)
+	_style_outline(_lan_join_btn)
 	_lan_close_btn = Button.new()
 	_lan_close_btn.text = "关闭"
 	_lan_close_btn.custom_minimum_size = Vector2(100, 44)
 	_lan_close_btn.pressed.connect(_close_lan_panel)
-	_styles.apply(_lan_close_btn, false)
+	_style_outline(_lan_close_btn)
 	_lan_disconnect_btn = Button.new()
 	_lan_disconnect_btn.text = "断开联机"
 	_lan_disconnect_btn.custom_minimum_size = Vector2(120, 44)
 	_lan_disconnect_btn.visible = false
 	_lan_disconnect_btn.pressed.connect(_on_lan_disconnect)
-	_styles.apply(_lan_disconnect_btn, false)
+	_style_outline(_lan_disconnect_btn)
 	h.add_child(_lan_host_btn)
 	h.add_child(_lan_join_btn)
 	h.add_child(_lan_close_btn)
@@ -253,10 +555,106 @@ func _build_lan_ui() -> void:
 	_lan_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_lan_status.custom_minimum_size = Vector2(0, 48)
 	v.add_child(_lan_status)
+	# 多网卡机器可能同时有 8+ 个 IPv4/IPv6 地址；固定高度滚动，避免把 640px
+	# 的联机浮层撑到超过 1080p 屏幕（720p 下更明显）。
+	_lan_hint_scroll = ScrollContainer.new()
+	_lan_hint_scroll.custom_minimum_size = Vector2(0, 320)
+	_lan_hint_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_lan_hint_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_lan_hint_scroll.visible = false
+	v.add_child(_lan_hint_scroll)
 	_lan_host_hint = Label.new()
 	_lan_host_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lan_host_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_lan_host_hint.add_theme_color_override("font_color", Color(0.72, 0.75, 0.82))
-	v.add_child(_lan_host_hint)
+	_lan_hint_scroll.add_child(_lan_host_hint)
+
+# 双方都准备后的 3 秒同步倒计时：覆盖在选卡页中央，不拦截鼠标。
+func _build_countdown_ui() -> void:
+	_countdown_layer = Control.new()
+	_countdown_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_countdown_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_countdown_layer.visible = false
+	add_child(_countdown_layer)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_countdown_layer.add_child(center)
+	var panel := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.022, 0.043, 0.086, 0.90)
+	sb.border_color = Color(AMBER.r, AMBER.g, AMBER.b, 0.75)
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(18)
+	sb.content_margin_left = 64.0
+	sb.content_margin_right = 64.0
+	sb.content_margin_top = 18.0
+	sb.content_margin_bottom = 20.0
+	panel.add_theme_stylebox_override("panel", sb)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	center.add_child(panel)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 2)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(v)
+	_countdown_label = Label.new()
+	_countdown_label.text = "3"
+	_countdown_label.custom_minimum_size = Vector2(220, 110)
+	_countdown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_countdown_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_countdown_label.add_theme_font_size_override("font_size", 84)
+	_countdown_label.add_theme_color_override("font_color", AMBER)
+	_countdown_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(_countdown_label)
+	_countdown_sub = Label.new()
+	_countdown_sub.text = "双方已准备，倒计时结束后进入对局"
+	_countdown_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_countdown_sub.add_theme_font_size_override("font_size", 20)
+	_countdown_sub.add_theme_color_override("font_color", Color(0.74, 0.82, 0.95))
+	_countdown_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(_countdown_sub)
+	_countdown_tick_timer = Timer.new()
+	_countdown_tick_timer.wait_time = 0.1
+	_countdown_tick_timer.ignore_time_scale = true
+	_countdown_tick_timer.timeout.connect(_on_countdown_tick)
+	add_child(_countdown_tick_timer)
+
+func _on_lan_countdown_started(seconds: float) -> void:
+	_close_lan_panel()
+	_countdown_until_msec = Time.get_ticks_msec() + int(round(seconds * 1000.0))
+	if _countdown_layer != null:
+		_countdown_layer.visible = true
+	_update_countdown_text()
+	if _countdown_tick_timer != null:
+		_countdown_tick_timer.start()
+	_update_lan_controls()
+
+func _on_lan_countdown_cancelled() -> void:
+	_stop_countdown_ui()
+	_update_lan_controls()
+
+func _on_countdown_tick() -> void:
+	_update_countdown_text()
+	if _countdown_until_msec - Time.get_ticks_msec() <= 0 and _countdown_tick_timer != null:
+		_countdown_tick_timer.stop()
+
+func _update_countdown_text() -> void:
+	if _countdown_label == null:
+		return
+	var remaining: int = _countdown_until_msec - Time.get_ticks_msec()
+	if remaining > 0:
+		_countdown_label.text = str(int(ceil(float(remaining) / 1000.0)))
+		_countdown_sub.text = "双方已准备，倒计时结束后进入对局"
+	else:
+		_countdown_label.text = "开始！"
+		_countdown_sub.text = "正在进入对局…"
+
+func _stop_countdown_ui() -> void:
+	if _countdown_tick_timer != null:
+		_countdown_tick_timer.stop()
+	if _countdown_layer != null:
+		_countdown_layer.visible = false
+	_countdown_until_msec = 0
 
 func _make_lan_row(text: String, edit: LineEdit) -> HBoxContainer:
 	var row := HBoxContainer.new()
@@ -274,10 +672,12 @@ func _open_lan_panel() -> void:
 	if s != null and is_instance_valid(s) and s.role != "":
 		_lan_status.text = s.status_text()
 		# 重新打开浮层时恢复主机地址提示；否则关闭面板后客人就看不到可输入的 IP。
-		_lan_host_hint.text = _host_addresses_text() if s.is_host() else ""
+		_lan_host_hint.text = LanUi.host_addresses_text() if s.is_host() else ""
+		_lan_hint_scroll.visible = _lan_host_hint.text != ""
 	else:
 		_lan_status.text = "输入昵称；作为主机等待客机，或填写主机地址加入。"
 		_lan_host_hint.text = ""
+		_lan_hint_scroll.visible = false
 		_lan_nick.text = LanProtocol.DEFAULT_NICK if _lan_nick.text.strip_edges() == "" else _lan_nick.text
 		_lan_addr.text = "127.0.0.1" if _lan_addr.text.strip_edges() == "" else _lan_addr.text
 	_lan_dim.visible = true
@@ -287,23 +687,40 @@ func _close_lan_panel() -> void:
 	_lan_dim.visible = false
 
 func _on_lan_disconnect() -> void:
-	_starting = false
-	var s: LanSession = LanSession.current
-	if s != null and is_instance_valid(s):
-		s.close_session("已断开联机")
-	_lan_bound_session = null
-	_lan_host_hint.text = ""
+	# START 已经发出、场景切换正在排队时不能再断开会话：否则战斗场景加载后
+	# LanSession.current 为空，会被 battle_ui 当成单机 PVE 开局。
+	if _starting:
+		return
+	_drop_lan_session()
 	if _lan_status != null:
 		_lan_status.text = "已断开联机"
 	_update_lan_controls()
 
+# 失败/结束后统一丢弃当前会话，避免空的 LanSession 继续挂在 /root，或旧主机的
+# 地址提示残留在已关闭的浮层里。调用方负责设置最终状态文案。
+func _drop_lan_session() -> void:
+	_stop_countdown_ui()
+	var s: LanSession = LanSession.current
+	if s != null and is_instance_valid(s):
+		s.close_session()
+	_lan_bound_session = null
+	if _lan_host_hint != null:
+		_lan_host_hint.text = ""
+	if _lan_hint_scroll != null:
+		_lan_hint_scroll.visible = false
+
 func _ensure_lan_session() -> LanSession:
 	var s: LanSession = LanSession.current
 	if s != null and is_instance_valid(s):
-		if s.role != "" and not s.finished:
+		if s.role != "" and not s.finished and not s.has_ended():
 			_lan_status.text = "已有联机会话；请先断开或等待它结束。"
 			return null
-		# 对局已结束/连接已断：允许从选卡页重新建立会话，不要被旧 session 卡住。
+		# 已完成但对端仍在线的 session 可能正处于“再来一局”回选卡阶段；
+		# 不能因为 finished=true 就把它关掉，否则会把对手踢下线。
+		if s.role != "" and not s.has_ended() and s.is_peer_connected():
+			_lan_status.text = "当前联机尚未断开；请先点「断开联机」再重新建房/加入。"
+			return null
+		# 连接已断/会话已结束：允许从选卡页重新建立会话，不要被旧 session 卡住。
 		s.close_session()
 		_lan_bound_session = null
 	s = LanSession.ensure_current(get_tree())
@@ -319,9 +736,14 @@ func _on_lan_host() -> void:
 	var err := s.host_game(_lan_nick.text)
 	if err != "":
 		_lan_status.text = err
+		_drop_lan_session()
+		_update_lan_controls()
 		return
+	_lan_mode = true
+	_update_lan_controls()
 	_lan_status.text = s.status_text()
-	_lan_host_hint.text = _host_addresses_text()
+	_lan_host_hint.text = LanUi.host_addresses_text()
+	_lan_hint_scroll.visible = true
 
 func _on_lan_join() -> void:
 	if _starting:
@@ -332,25 +754,14 @@ func _on_lan_join() -> void:
 	var err := s.join_game(_lan_nick.text, _lan_addr.text)
 	if err != "":
 		_lan_status.text = err
+		_drop_lan_session()
+		_update_lan_controls()
 		return
+	_lan_mode = true
+	_update_lan_controls()
 	_lan_status.text = s.status_text()
 	_lan_host_hint.text = ""
-
-func _host_addresses_text() -> String:
-	var v4: Array = []
-	var v6: Array = []
-	for a in IP.get_local_addresses():
-		var text: String = str(a)
-		if ":" in text:
-			v6.append(text)
-		else:
-			v4.append(text)
-	var lines: Array = ["把下面的地址告诉客机（端口固定 %d）：" % LanProtocol.PORT]
-	if v4.size() > 0:
-		lines.append("IPv4：%s" % "、".join(v4))
-	if v6.size() > 0:
-		lines.append("IPv6：%s" % "、".join(v6))
-	return "\n".join(lines)
+	_lan_hint_scroll.visible = false
 
 func _bind_lan_session(s: LanSession) -> void:
 	if _lan_bound_session == s:
@@ -362,6 +773,8 @@ func _bind_lan_session(s: LanSession) -> void:
 	s.game_start.connect(_on_lan_game_start)
 	s.session_ended.connect(_on_lan_session_ended)
 	s.connection_failed.connect(_on_lan_connection_failed)
+	s.countdown_started.connect(_on_lan_countdown_started)
+	s.countdown_cancelled.connect(_on_lan_countdown_cancelled)
 
 func _on_lan_status(text: String) -> void:
 	if _lan_status != null:
@@ -369,6 +782,7 @@ func _on_lan_status(text: String) -> void:
 	_update_lan_controls()
 
 func _on_lan_peer_ready() -> void:
+	_lan_mode = true
 	_close_lan_panel()
 	var s: LanSession = LanSession.current
 	if s != null and is_instance_valid(s):
@@ -380,26 +794,47 @@ func _on_lan_lobby_changed() -> void:
 	_update_lan_controls()
 
 func _on_lan_game_start(payload: Dictionary) -> void:
+	_stop_countdown_ui()
 	_starting = true
 	var s: LanSession = LanSession.current
 	if s == null or not is_instance_valid(s):
 		_starting = false
 		return
 	var i: int = int(s.local_index)
-	var chars: Array = payload.get("char_ids", [])
-	var ycs: Array = payload.get("yc_names", [])
-	if i < 0 or i >= chars.size() or i >= ycs.size():
-		_starting = false
-		_lan_status.text = "开局数据无效"
+	var chars_v: Variant = payload.get("char_ids", [])
+	var ycs_v: Variant = payload.get("yc_names", [])
+	if typeof(chars_v) != TYPE_ARRAY or typeof(ycs_v) != TYPE_ARRAY:
+		_lan_start_failed("开局数据无效")
 		return
-	GameStateData.char_id = str(chars[i])
-	GameStateData.yc_name = str(ycs[i])
+	var chars: Array = chars_v
+	var ycs: Array = ycs_v
+	if i < 0 or i >= chars.size() or i >= ycs.size():
+		_lan_start_failed("开局数据无效")
+		return
+	var char_id := str(chars[i])
+	var yc_name := str(ycs[i])
+	# LanSession 已校验整份 START；这里再校验本地这一份，防止直接调用/未来改动
+	# 把非法角色或曜彩写进 GameStateData，导致战斗页回退或显示错位。
+	if not LanProtocol.valid_selection(char_id, yc_name):
+		_lan_start_failed("开局数据无效")
+		return
+	GameStateData.char_id = char_id
+	GameStateData.yc_name = yc_name
 	var err := get_tree().change_scene_to_file("res://scenes/battle.tscn")
 	if err != OK:
-		_starting = false
-		_lan_status.text = "进入战斗失败（错误码 %d）" % err
+		_lan_start_failed("进入战斗失败（错误码 %d）" % err)
+
+func _lan_start_failed(reason: String) -> void:
+	_stop_countdown_ui()
+	_starting = false
+	if _lan_status != null:
+		_lan_status.text = reason
+	# 已经 START 但开局数据/场景进不去：结束本次联机会话，避免双方停在无战斗界面的状态。
+	_drop_lan_session()
+	_update_lan_controls()
 
 func _on_lan_session_ended(reason: String, _local_winner: int) -> void:
+	_stop_countdown_ui()
 	var was_starting := _starting
 	_starting = false
 	if _lan_status != null:
@@ -407,45 +842,80 @@ func _on_lan_session_ended(reason: String, _local_winner: int) -> void:
 	# 选卡页里的断线/联机结束已经没有可继续的会话：直接清掉，恢复单机/重新建房入口。
 	# 正在切进战斗（_starting）时不关，让战斗界面按“结果先于场景到达”补放终局。
 	var s: LanSession = LanSession.current
-	if not was_starting and s != null and is_instance_valid(s) and s._ended:
-		s.close_session()
-		_lan_bound_session = null
+	if not was_starting and s != null and is_instance_valid(s) and s.has_ended():
+		_drop_lan_session()
 	_update_lan_controls()
 
 func _on_lan_connection_failed(reason: String) -> void:
+	_stop_countdown_ui()
 	_starting = false
 	if _lan_status != null:
 		_lan_status.text = reason
+	# 连接失败后 LanSession 已清空 role/peer；把空节点也摘掉，避免下次建房前
+	# 在 /root 留下孤儿会话或旧地址提示。
+	_drop_lan_session()
 	_update_lan_controls()
 
 func _update_lan_controls() -> void:
 	if _net_bar == null:
 		return
 	var s: LanSession = LanSession.current
-	if s == null or not is_instance_valid(s) or s.role == "":
-		_net_bar.visible = false
+	var connected := s != null and is_instance_valid(s) and s.role != ""
+	if connected:
+		_lan_mode = true
+	if _lan_btn != null:
+		_lan_btn.visible = _lan_mode
+		_lan_btn.text = "联机设置" if _lan_mode else "局域网联机"
+	if _net_bar != null:
+		_net_bar.visible = _lan_mode
+	if _starting:
+		return
+	if not connected:
+		_set_selection_locked(false)
 		if _lan_disconnect_btn != null:
 			_lan_disconnect_btn.visible = false
-		if not _starting:
+		if _lan_mode:
+			# 从「好友对决」进入但尚未建房/加入：不显示单机开始按钮，避免误开 PVE。
+			_net_bar.text = "联机模式｜请在「联机设置」中作为主机或加入主机"
+			start_btn.text = "准备"
+			start_btn.disabled = true
+		else:
 			start_btn.text = "开始对局"
-			# 断线/连接失败后会话已清空：必须恢复单机开始按钮的可用状态，
-			# 否则会停在联机等待时的 disabled=true，用户只能通过重选角色绕开。
 			start_btn.disabled = not _can_start()
-			_styles.apply_primary(start_btn, not start_btn.disabled)
+		_style_primary(start_btn, not start_btn.disabled)
 		return
-	_net_bar.visible = true
+	# 有联机会话：状态行显示双方“准备”状态，右侧按钮切换为准备/取消准备。
 	if _lan_disconnect_btn != null:
 		_lan_disconnect_btn.visible = true
-	var remote_state: String = "已就绪" if s.remote_ready() else "选择中"
-	_net_bar.text = "联机｜%s：%s　对手：%s（%s）" % [
-		s.role_text(), s.local_nick, s.remote_nick, remote_state]
-	if s.is_host():
-		start_btn.text = "开始对局（主机）" if s.can_host_start() else ("等待客机返回…" if s.both_ready() else "等待客机选角…")
-		start_btn.disabled = not (s.can_host_start() and _can_start())
-	else:
-		start_btn.text = "等待主机开始"
+	var local_ready := s.local_click_ready()
+	var remote_ready := s.remote_click_ready()
+	var local_state := "已准备" if local_ready else ("未准备" if s.local_ready() else "选择中")
+	var remote_state := "已准备" if remote_ready else ("未准备" if s.remote_ready() else "选择中")
+	if s.is_host() and s.client_peer_id == 0:
+		remote_state = "未连接"
+	_net_bar.text = "联机｜%s：%s（%s）　对手：%s（%s）" % [
+		s.role_text(), s.local_nick, local_state, s.remote_nick, remote_state]
+	# 本地点了准备后即锁定选角；想改角色/曜彩先点「取消准备」，避免静默撤销准备。
+	var locked := s.local_click_ready() or s.countdown_active or s.both_click_ready() or s.game_active
+	_set_selection_locked(locked)
+	if s.game_active or s.countdown_active or s.both_click_ready():
+		start_btn.text = "准备完成"
 		start_btn.disabled = true
-	_styles.apply_primary(start_btn, not start_btn.disabled)
+	elif local_ready:
+		start_btn.text = "取消准备"
+		start_btn.disabled = false
+	else:
+		start_btn.text = "准备"
+		start_btn.disabled = not (s.can_click_ready() and _can_start())
+	_style_primary(start_btn, not start_btn.disabled)
+
+# 准备/倒计时期间锁住角色与曜彩选择，避免用“准备时看到的旧选角”开局。
+func _set_selection_locked(locked: bool) -> void:
+	if _selection_locked == locked:
+		return
+	_selection_locked = locked
+	_refresh_chars()
+	_refresh_yc()
 
 func _sync_local_selection() -> void:
 	var s: LanSession = LanSession.current
@@ -460,16 +930,17 @@ func _on_start() -> void:
 		return
 	var s: LanSession = LanSession.current
 	if s != null and is_instance_valid(s) and s.role != "":
-		if not s.is_host() or not s.can_host_start():
-			return
-		_starting = true
-		start_btn.disabled = true
-		var err := s.host_start()
+		# 联机：右侧按钮只切换“准备”，双方都准备后由主机统一倒计时/开局。
+		var err := s.set_local_click_ready(not s.local_click_ready())
 		if err != "":
-			_starting = false
-			start_btn.disabled = false
 			_lan_status.text = err
-			_update_lan_controls()
+		_update_lan_controls()
+		return
+	if _lan_mode:
+		# 从「好友对决」进来但还没连接：不能落回单机开局。
+		_lan_status.text = "请先在「联机设置」中作为主机或加入主机"
+		_open_lan_panel()
+		_update_lan_controls()
 		return
 	_starting = true
 	start_btn.disabled = true
@@ -480,3 +951,28 @@ func _on_start() -> void:
 		_starting = false
 		start_btn.disabled = false
 		info_label.text = "[center]进入战斗失败（错误码 %d），请重试[/center]" % err
+
+# 选卡页左上角「返回」：结束当前联机会话并回到起始页，不再直接退出游戏。
+func _on_back() -> void:
+	if _starting:
+		return
+	_starting = true
+	_stop_countdown_ui()
+	GameStateData.lan_prompt = false
+	var s: LanSession = LanSession.current
+	if s != null and is_instance_valid(s):
+		s.close_session()
+	var err: int = get_tree().change_scene_to_file("res://scenes/start.tscn")
+	if err != OK:
+		_starting = false
+		info_label.text = "[center]返回起始页失败（错误码 %d）[/center]" % err
+
+func _unhandled_input(event: InputEvent) -> void:
+	# 与起始页联机浮层一致：Esc 关闭联机设置。效果显示弹窗自己会先消费 Esc，
+	# 这里只在联机浮层可见时处理，避免误关/双处理。
+	if _lan_dim == null or not _lan_dim.visible:
+		return
+	if event is InputEventKey and event.pressed and not event.echo \
+			and (event as InputEventKey).keycode == KEY_ESCAPE:
+		_close_lan_panel()
+		get_viewport().set_input_as_handled()

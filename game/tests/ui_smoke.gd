@@ -13,6 +13,43 @@ func _init() -> void:
 	assert(s1._sel_yc == "")
 	assert(s1.start_btn.disabled)
 	assert(s1._yc_btns["理实积淀"].disabled)
+	# 新版选卡右侧面板较窄，联机状态行必须换行且限制最多三行，否则会撑破面板
+	assert(s1._net_bar.autowrap_mode == TextServer.AUTOWRAP_WORD_SMART)
+	assert(s1._net_bar.max_lines_visible == 3)
+	# 单机入口不显示联机按钮/联机状态行；左侧按钮恢复为「开始对局」
+	assert(not s1._lan_mode)
+	assert(not s1._lan_btn.visible)
+	assert(not s1._net_bar.visible)
+	assert(s1.start_btn.text == "开始对局")
+	assert((s1.get_node("%BackBtn") as Button).text == "返回")
+	# 11 个曜彩（6 行）必须全部落在 300px 滚动区内，不能把最后一枚藏到滚动条下
+	var yc_scroll: ScrollContainer = s1.ycs_grid.get_parent()
+	assert(s1._yc_btns.size() == GameData.YAOCAI.size())
+	assert(s1.ycs_grid.get_combined_minimum_size().y <= yc_scroll.size.y + 0.5)
+	# 联机浮层 Esc 关闭（与起始页一致）；不建立会话，避免影响后续单机断言
+	s1._open_lan_panel()
+	assert(s1._lan_dim.visible)
+	var esc_ev := InputEventKey.new()
+	esc_ev.pressed = true
+	esc_ev.keycode = KEY_ESCAPE
+	s1._unhandled_input(esc_ev)
+	assert(not s1._lan_dim.visible)
+	# 联机入口仍在选卡页统一处理：非法昵称/地址必须清掉临时会话并给出提示
+	s1._open_lan_panel()
+	s1._lan_nick.text = ""
+	s1._on_lan_host()
+	assert(s1._lan_status.text.contains("昵称"))
+	assert(LanSession.current == null)
+	s1._lan_nick.text = "测试"
+	s1._lan_addr.text = "bad"
+	s1._on_lan_join()
+	assert(s1._lan_status.text.contains("有效"))
+	assert(LanSession.current == null)
+	# 建房/加入失败后仍停留在单机模式，不应残留联机按钮或禁用开始按钮
+	assert(not s1._lan_mode)
+	assert(not s1._lan_btn.visible)
+	assert(s1.start_btn.text == "开始对局")
+	s1._close_lan_panel()
 	# 选中角色：自动选推荐曜彩，星标 + 信息栏推荐行，开始按钮可用
 	s1._on_char("physics")
 	assert(s1._sel_yc == "网络渗透")
@@ -49,6 +86,68 @@ func _init() -> void:
 	root.add_child(s2)
 	for i in range(30):
 		await process_frame
+	# 首回合只投当前操作方：防御方核心 value 仍为 0（等自己的阶段才投），
+	# 但显示层按需求显示占位「1」，不再露出空骰面。
+	assert(s2.battle.players.size() == 2)
+	var first_atk: int = s2.battle.attacker
+	var def_idx: int = 1 - first_atk
+	for d in s2.battle.players[first_atk].dice:
+		assert(int(d.value) > 0)
+	for d in s2.battle.players[def_idx].dice:
+		assert(int(d.value) == 0)
+	var def_view: DieView = null
+	var def_die: Die = null
+	if def_idx == 0:
+		def_die = s2.battle.players[0].dice[0]
+		def_view = s2._die_views.get(def_die)
+	else:
+		def_die = s2.battle.players[1].dice[0]
+		def_view = s2._enemy_views.get(def_die)
+	assert(def_view != null and def_die != null)
+	var def_labels: Array = []
+	for c in def_view._mesh.get_children():
+		if c is Label3D:
+			def_labels.append(c)
+	assert(def_labels.size() >= 2)
+	assert((def_labels[0] as Label3D).visible)
+	assert((def_labels[0] as Label3D).text == DieVisuals.UNROLLED_FACE_TEXT)
+	for i in range(1, def_labels.size()):
+		assert(not (def_labels[i] as Label3D).visible)
+	# DieView 的刻字缓存：同一视图 未投掷→投出→未投掷 必须正确切换，
+	# 不能因为跳过重复写 Label3D 而残留占位/真实刻字。
+	def_die.value = 3
+	def_view.set_die(def_die)
+	for lab in def_labels:
+		assert((lab as Label3D).visible)
+	def_die.value = 0
+	def_view.set_die(def_die)
+	assert((def_labels[0] as Label3D).visible)
+	assert((def_labels[0] as Label3D).text == DieVisuals.UNROLLED_FACE_TEXT)
+	for i in range(1, def_labels.size()):
+		assert(not (def_labels[i] as Label3D).visible)
+	# 曜彩骰第 0 面可能不是 1 点：未投掷显示占位 1，投出后必须恢复原本点数
+	var yc_die := Die.new()
+	yc_die.yaocai = "理实积淀"
+	var yc_spec: Dictionary = DieVisuals._faces_for(yc_die)
+	var yc_mesh: MeshInstance3D = DieVisuals.make_die_instance(yc_die, yc_spec)
+	DieVisuals.apply_face_label_visibility(yc_mesh, yc_die)
+	var yc_labels: Array = []
+	for c in yc_mesh.get_children():
+		if c is Label3D:
+			yc_labels.append(c)
+	var yc_face0_text: String = str(int(yc_spec.faces[0].label))
+	assert(yc_face0_text != DieVisuals.UNROLLED_FACE_TEXT)
+	assert((yc_labels[0] as Label3D).visible)
+	assert((yc_labels[0] as Label3D).text == DieVisuals.UNROLLED_FACE_TEXT)
+	for i in range(1, yc_labels.size()):
+		assert(not (yc_labels[i] as Label3D).visible)
+	yc_die.face = 0
+	yc_die.value = int(yc_spec.faces[0].label)
+	DieVisuals.apply_face_label_visibility(yc_mesh, yc_die)
+	assert((yc_labels[0] as Label3D).text == yc_face0_text)
+	for lab in yc_labels:
+		assert((lab as Label3D).visible)
+	yc_mesh.free()
 	# 效果显示：全部关键词都要列出，且打开时高亮到点击的那条
 	s2.glossary.open("命定")
 	for i in range(8):
@@ -336,26 +435,90 @@ func _init() -> void:
 	assert(enemy_views == en.dice.size())
 	s2._en_committed = true
 	en.sel = [en.dice[0], en.dice[1]]
+	s2._human_active = true
+	s2._active_idx = 0
+	s2._sel = [s2.battle.players[0].dice[0]]
+	s2._reset_sum_hidden()
 	s2.refresh()
-	# 页面中心选骰合计：玩家阶段按 _sel 实时求和；敌方提交后显示其选骰合计
+	# 中心只显示当前选骰方（我方）的骰子点数，蓝色；敌方已提交合计贴在敌方骰块下方
 	assert(s2.sel_sum.visible)
 	assert(s2.sel_sum_value.text == str(Battle.dice_sum(s2._sel)))
-	assert(s2.sel_sum_title.text == "我方选骰合计")
-	s2._enemy_sum_shown = true
-	s2._human_active = false
-	s2.refresh()
-	assert(s2.sel_sum.visible)
-	assert(s2.sel_sum_value.text == str(Battle.dice_sum(en.sel)))
-	assert(s2.sel_sum_title.text == "敌方选骰合计")
-	# 中心圆环位于页面中心附近、在骰行提示之上，不压候选骰区
-	# （按 1080 设计高度校验：纵向锚点 0.5 + offset 90 = 630 < DiceTip 664）
+	assert(s2.sel_sum_title.text == "我方骰子点数")
+	assert(s2.enemy_dice_total.visible and s2.enemy_dice_total.text.begins_with("总计"))
+	assert(s2.enemy_dice_total.get_parent() == s2.enemy_dice_block)
+	assert(s2.enemy_dice_total.get_index() > s2.enemy_dice.get_index())
+	assert(not s2.player_dice_block.visible)   # 我方尚未提交：右下不显示
+	# 单个中心圆环仍在页面中心附近、在骰行提示之上，不压候选骰区
 	assert(absf((s2.sel_sum.offset_top + s2.sel_sum.offset_bottom) * 0.5) <= 120.0)
 	assert(540.0 + s2.sel_sum.offset_bottom <= s2.dice_tip.offset_top)
-	# 非选骰阶段隐藏
-	s2._enemy_sum_shown = false
+	# 对手正在选骰：中心换成红色对手骰子点数（LAN 实时预览）
+	s2._en_committed = false
+	s2._human_active = false
+	s2._active_idx = 1
+	s2._lan_cur_phase = "defense"
+	s2._enemy_live_ids = [int(en.dice[0].id), int(en.dice[1].id)]
+	s2.refresh()
+	assert(s2.sel_sum.visible)
+	assert(s2.sel_sum_value.text == str(Battle.dice_sum([en.dice[0], en.dice[1]])))
+	assert(s2.sel_sum_title.text == "敌方骰子点数")
+	assert(not s2.enemy_dice_total.visible)
+	s2._enemy_live_ids.clear()
+	s2.refresh()
+	# 对手还没选任何骰：中心显示 0，而不是隐藏
+	assert(s2.sel_sum.visible and s2.sel_sum_value.text == "0")
+	s2._active_idx = -1
 	s2.refresh()
 	assert(not s2.sel_sum.visible)
+	# 投骰演出/结算期间中心合计隐藏
+	s2._active_idx = 0
+	s2._set_sum_phase_hidden(true)
+	s2.refresh()
+	assert(not s2.sel_sum.visible)
+	# 两类隐藏分开：结算/终局隐藏不能被动画结束误恢复
+	s2._set_sum_anim_hidden(true)
+	s2._set_sum_anim_hidden(false)
+	assert(not s2.sel_sum.visible)
+	s2._set_sum_phase_hidden(false)
+	assert(s2.sel_sum.visible)
+	# 我方提交后：候选行隐藏，所选骰子移到右下块，合计在骰子上方（与敌方相反）
+	var me: Dictionary = s2.battle.players[0]
+	me.sel = [me.dice[0], me.dice[1]]
+	s2._human_active = false
+	s2._active_idx = -1
+	s2._sel.clear()
+	s2.refresh()
+	assert(s2.player_dice_block.visible)
+	assert(not s2.dice_row.visible)
+	assert(s2.player_dice.columns == 5)
+	var own_visible := 0
+	for c in s2.player_dice.get_children():
+		if c is DieView and c.visible:
+			own_visible += 1
+	assert(own_visible == 2)
+	assert(s2.player_dice_total.visible and s2.player_dice_total.text.begins_with("总计"))
+	assert(s2.player_dice_total.get_index() < s2.player_dice.get_index())
+	assert(s2.player_dice_label.get_index() > s2.player_dice.get_index())
+	assert(s2.player_dice_block.offset_right <= 1540.0)
+	assert(s2.player_dice_block.offset_bottom <= s2.player_bar.offset_top)
+	# 6 颗所选：第 6 颗换第二行，右下块向上生长，仍不压玩家信息条
+	var extra_me := Die.new()
+	extra_me.sides = 6
+	extra_me.value = 1
+	me.dice.append(extra_me)
+	me.sel = me.dice.duplicate()
+	s2.refresh()
+	for i in range(2):
+		await process_frame
+	assert(s2.player_dice_block.offset_top < 718.0)
+	assert(s2.player_dice_block.offset_bottom <= s2.player_bar.offset_top)
+	assert(s2.player_dice_block.offset_right <= 1540.0)
+	me.sel = []
+	me.dice.erase(extra_me)
+	s2.refresh()
+	s2.dice_row.visible = true
+	s2._en_committed = true
 	s2._human_active = true
+	s2._active_idx = 0
 	s2.refresh()
 	var visible_views := 0
 	for c in s2.enemy_dice.get_children():
@@ -377,8 +540,9 @@ func _init() -> void:
 	assert(s2.enemy_dice is GridContainer)
 	assert(s2.enemy_dice.columns == 5)
 	assert(s2.enemy_dice_label.get_parent() == s2.enemy_dice_head)
-	assert(s2.enemy_dice_total.get_parent() == s2.enemy_dice_head)
-	assert(s2.enemy_dice_label.get_index() < s2.enemy_dice_total.get_index())
+	assert(s2.enemy_dice_total.get_parent() == s2.enemy_dice_block)
+	assert(s2.enemy_dice_head.get_index() < s2.enemy_dice.get_index())
+	assert(s2.enemy_dice.get_index() < s2.enemy_dice_total.get_index())
 	assert(s2.enemy_dice_block.offset_right <= 900.0)
 	assert(s2.enemy_dice_block.offset_bottom <= s2.dice_row.offset_top)
 	assert(s2.enemy_bar.offset_bottom <= s2.banner.offset_top)
@@ -430,22 +594,59 @@ func _init() -> void:
 		await process_frame
 	for b in [s2.btn_yc, s2.btn_reroll, s2.btn_confirm]:
 		assert((b as Button).get_combined_minimum_size().x <= 260.0)
+	# 拖拽选骰：按下起点后滑过第二颗才进入拖拽，整段按起点原状态统一选择/取消；
+	# 简单的按下-松开仍保留原来的单颗 toggle。
+	s2._human_active = true
+	s2._sel.clear()
+	s2.refresh()
+	var drag_dice: Array = []
+	for d in s2.battle.players[0].dice:
+		if not s2._is_mingding(d):
+			drag_dice.append(d)
+	assert(drag_dice.size() >= 2)
+	var d0: Die = drag_dice[0]
+	var d1: Die = drag_dice[1]
+	s2._on_die_button_down(d0)
+	assert(s2._drag_active and not s2._drag_moved)
+	s2._drag_hit(d1)
+	assert(s2._drag_moved and s2._sel.has(d0) and s2._sel.has(d1))
+	s2._on_die_button_up(d0)
+	s2._on_die(d0)   # 模拟拖拽结束后的 pressed：必须被抑制，不能把起点又 toggle 掉
+	assert(s2._sel.has(d0) and s2._sel.has(d1))
+	# 从已选起点反向拖拽：一次取消多颗
+	s2._on_die_button_down(d0)
+	s2._drag_hit(d1)
+	assert(not s2._sel.has(d0) and not s2._sel.has(d1))
+	s2._on_die_button_up(d0)
+	s2._on_die(d0)
+	assert(not s2._sel.has(d0) and not s2._sel.has(d1))
+	# 未滑到其他骰子：不算拖拽，点击仍 toggle
+	s2._on_die_button_down(d0)
+	s2._end_die_drag(true)
+	s2._on_die(d0)
+	assert(s2._sel.has(d0))
+	s2._sel.clear()
+	s2.refresh()
 	s2._human_active = false
 	s2._en_committed = false
 	s2._en_rolled = false
 	en.sel = []
 	s2._sel.clear()
 	s2._phase = ""
+	for d in en.dice:
+		d.value = 0
 	s2.refresh()
-	# 非人类阶段：选骰提示清空；第 2 回合未投时敌方标题显示「敌方上回合」
+	# 非人类阶段：选骰提示清空；首回合未投时敌方标题显示「敌方未投掷」（占位 1）
 	assert(s2.dice_tip.text == "")
-	assert(s2.enemy_dice_label.text == "")
-	assert(not s2.enemy_dice_label.visible)
+	assert(s2.enemy_dice_label.text == "敌方未投掷")
+	assert(s2.enemy_dice_label.visible)
 	assert(s2.enemy_bar.offset_bottom < 180.0)
 	s2.battle.round = 2
 	s2.refresh()
 	assert(s2.enemy_dice_label.text == "敌方上回合")
 	s2.battle.round = 1
+	for i in range(en.dice.size()):
+		en.dice[i].value = i + 1
 	s2.refresh()
 	# 状态栏是信息条 VBox 的独立第三行（不是名字/HP 横排的子项）
 	assert(s2.enemy_status.get_parent() == s2.enemy_passive.get_parent())

@@ -1,19 +1,150 @@
-[gd_scene load_steps=4 format=3]
+[gd_scene load_steps=18 format=3]
 
 [ext_resource type="Script" path="res://scripts/ui/battle_ui.gd" id="1"]
 [ext_resource type="Script" path="res://scripts/ui/dice_roll.gd" id="2"]
+[ext_resource type="Texture2D" path="res://assets/ui/bg_lab_night.png" id="3"]
+[ext_resource type="Script" path="res://scripts/ui/bgm.gd" id="4"]
+[ext_resource type="AudioStream" path="res://assets/audio/bgm_battle.wav" id="5"]
+[ext_resource type="Script" path="res://scripts/ui/ambient_bg.gd" id="6"]
+[ext_resource type="Script" path="res://scripts/ui/battle_skin.gd" id="7"]
 
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_selsum_ring"]
-bg_color = Color(0.93, 0.96, 1, 0.94)
-border_width_left = 10
-border_width_top = 10
-border_width_right = 10
-border_width_bottom = 10
-border_color = Color(0.2, 0.45, 0.93, 1)
+[sub_resource type="StyleBoxFlat" id="SB_panel"]
+bg_color = Color(0.051, 0.078, 0.141, 0.86)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.11, 0.165, 0.267, 1)
+corner_radius_top_left = 14
+corner_radius_top_right = 14
+corner_radius_bottom_right = 14
+corner_radius_bottom_left = 14
+content_margin_left = 20.0
+content_margin_top = 10.0
+content_margin_right = 20.0
+content_margin_bottom = 10.0
+
+[sub_resource type="StyleBoxFlat" id="SB_chip"]
+bg_color = Color(0.051, 0.075, 0.129, 0.85)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.145, 0.204, 0.333, 1)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+content_margin_left = 14.0
+content_margin_top = 8.0
+content_margin_right = 14.0
+content_margin_bottom = 8.0
+
+[sub_resource type="StyleBoxFlat" id="SB_btn"]
+bg_color = Color(0.051, 0.075, 0.129, 0.88)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.145, 0.204, 0.333, 1)
+corner_radius_top_left = 12
+corner_radius_top_right = 12
+corner_radius_bottom_right = 12
+corner_radius_bottom_left = 12
+content_margin_left = 12.0
+content_margin_top = 8.0
+content_margin_right = 12.0
+content_margin_bottom = 8.0
+
+[sub_resource type="StyleBoxFlat" id="SB_btn_hover"]
+bg_color = Color(0.082, 0.118, 0.192, 0.95)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.31, 0.89, 1, 0.5)
+corner_radius_top_left = 12
+corner_radius_top_right = 12
+corner_radius_bottom_right = 12
+corner_radius_bottom_left = 12
+content_margin_left = 12.0
+content_margin_top = 8.0
+content_margin_right = 12.0
+content_margin_bottom = 8.0
+
+[sub_resource type="StyleBoxFlat" id="SB_btn_dis"]
+bg_color = Color(0.039, 0.055, 0.094, 0.6)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.102, 0.129, 0.192, 1)
+corner_radius_top_left = 12
+corner_radius_top_right = 12
+corner_radius_bottom_right = 12
+corner_radius_bottom_left = 12
+content_margin_left = 12.0
+content_margin_top = 8.0
+content_margin_right = 12.0
+content_margin_bottom = 8.0
+
+[sub_resource type="StyleBoxFlat" id="SB_popup"]
+bg_color = Color(0.04, 0.062, 0.115, 0.96)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.16, 0.24, 0.39, 1)
+corner_radius_top_left = 16
+corner_radius_top_right = 16
+corner_radius_bottom_right = 16
+corner_radius_bottom_left = 16
+content_margin_left = 22.0
+content_margin_top = 18.0
+content_margin_right = 22.0
+content_margin_bottom = 18.0
+
+[sub_resource type="StyleBoxFlat" id="SB_sum"]
+bg_color = Color(0.051, 0.078, 0.141, 0.98)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.11, 0.165, 0.267, 1)
+corner_radius_top_left = 16
+corner_radius_top_right = 16
+corner_radius_bottom_right = 16
+corner_radius_bottom_left = 16
+content_margin_left = 28.0
+content_margin_top = 24.0
+content_margin_right = 28.0
+content_margin_bottom = 24.0
+
+[sub_resource type="StyleBoxFlat" id="SB_ring"]
+bg_color = Color(0.031, 0.05, 0.094, 0.82)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(0.31, 0.89, 1, 0.85)
 corner_radius_top_left = 64
 corner_radius_top_right = 64
 corner_radius_bottom_right = 64
 corner_radius_bottom_left = 64
+shadow_color = Color(0.31, 0.89, 1, 0.25)
+shadow_size = 24
+
+[sub_resource type="Gradient" id="Grad_vig"]
+offsets = PackedFloat32Array(0, 0.62, 1)
+colors = PackedColorArray(0, 0, 0, 0, 0, 0, 0, 0.06, 0, 0, 0, 0.5)
+
+[sub_resource type="GradientTexture2D" id="GT_vig"]
+gradient = SubResource("Grad_vig")
+width = 512
+height = 512
+fill = 1
+fill_from = Vector2(0.5, 0.5)
+fill_to = Vector2(1, 1)
 
 [node name="Battle" type="Control"]
 anchors_preset = 15
@@ -23,11 +154,63 @@ grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1")
 
+[node name="Skin" type="Node" parent="."]
+script = ExtResource("7")
+
+[node name="Bg" type="TextureRect" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = ExtResource("3")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="Ambient" type="Control" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+clip_contents = true
+script = ExtResource("6")
+
+[node name="Video" type="TextureRect" parent="Ambient"]
+offset_right = 1920.0
+offset_bottom = 1098.0
+mouse_filter = 2
+expand_mode = 1
+stretch_mode = 0
+
+[node name="BgDim" type="ColorRect" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.027, 0.043, 0.078, 0.56)
+
+[node name="Vignette" type="TextureRect" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = SubResource("GT_vig")
+expand_mode = 1
+stretch_mode = 0
+
 [node name="EnemyBar" type="PanelContainer" parent="."]
 offset_left = 360.0
 offset_top = 16.0
 offset_right = 1560.0
 offset_bottom = 244.0
+theme_override_styles/panel = SubResource("SB_panel")
 
 [node name="EnemyVBox" type="VBoxContainer" parent="EnemyBar"]
 layout_mode = 2
@@ -35,17 +218,26 @@ theme_override_constants/separation = 6
 
 [node name="EnemyRow" type="HBoxContainer" parent="EnemyBar/EnemyVBox"]
 layout_mode = 2
-theme_override_constants/separation = 24
+theme_override_constants/separation = 18
+
+[node name="EnemyTag" type="Label" parent="EnemyBar/EnemyVBox/EnemyRow"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_colors/font_color = Color(0.31, 0.89, 1, 0.85)
+theme_override_font_sizes/font_size = 22
+text = "敌手"
 
 [node name="EnemyName" type="Label" parent="EnemyBar/EnemyVBox/EnemyRow"]
 unique_name_in_owner = true
 layout_mode = 2
+theme_override_colors/font_color = Color(0.93, 0.96, 1, 1)
 theme_override_font_sizes/font_size = 30
 
 [node name="EnemyHp" type="Label" parent="EnemyBar/EnemyVBox/EnemyRow"]
 unique_name_in_owner = true
 layout_mode = 2
-theme_override_font_sizes/font_size = 30
+theme_override_colors/font_color = Color(0.96, 0.66, 0.74, 1)
+theme_override_font_sizes/font_size = 26
 
 [node name="EnemyHpBar" type="ProgressBar" parent="EnemyBar/EnemyVBox/EnemyRow"]
 unique_name_in_owner = true
@@ -59,6 +251,8 @@ show_percentage = false
 [node name="EnemyYc" type="Label" parent="EnemyBar/EnemyVBox/EnemyRow"]
 unique_name_in_owner = true
 layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.78, 0.45, 1)
+theme_override_font_sizes/font_size = 19
 
 [node name="EnemyInfo" type="VBoxContainer" parent="EnemyBar/EnemyVBox"]
 layout_mode = 2
@@ -71,15 +265,16 @@ unique_name_in_owner = true
 layout_mode = 2
 bbcode_enabled = true
 fit_content = true
-theme_override_font_sizes/normal_font_size = 20
+theme_override_colors/default_color = Color(0.72, 0.78, 0.9, 1)
+theme_override_font_sizes/normal_font_size = 18
 
 [node name="EnemyStatus" type="RichTextLabel" parent="EnemyBar/EnemyVBox/EnemyInfo"]
 unique_name_in_owner = true
 layout_mode = 2
 bbcode_enabled = true
 fit_content = true
-theme_override_font_sizes/normal_font_size = 20
-theme_override_colors/default_color = Color(1, 0.82, 0.45, 1)
+theme_override_colors/default_color = Color(1, 0.78, 0.45, 1)
+theme_override_font_sizes/normal_font_size = 18
 
 [node name="EnemyDiceBlock" type="VBoxContainer" parent="."]
 unique_name_in_owner = true
@@ -99,17 +294,8 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 22)
 layout_mode = 2
 size_flags_horizontal = 3
-theme_override_colors/font_color = Color(0.72, 0.76, 0.86, 1)
-theme_override_font_sizes/font_size = 16
-
-[node name="EnemyDiceTotal" type="Label" parent="EnemyDiceBlock/EnemyDiceHead"]
-unique_name_in_owner = true
-visible = false
-custom_minimum_size = Vector2(0, 22)
-layout_mode = 2
-theme_override_colors/font_color = Color(0.72, 0.76, 0.86, 1)
-theme_override_font_sizes/font_size = 16
-horizontal_alignment = 2
+theme_override_colors/font_color = Color(0.6, 0.67, 0.8, 1)
+theme_override_font_sizes/font_size = 15
 
 [node name="EnemyDice" type="GridContainer" parent="EnemyDiceBlock"]
 unique_name_in_owner = true
@@ -117,6 +303,16 @@ layout_mode = 2
 columns = 5
 theme_override_constants/h_separation = 6
 theme_override_constants/v_separation = 4
+
+[node name="EnemyDiceTotal" type="Label" parent="EnemyDiceBlock"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(0, 22)
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.45, 0.52, 1)
+theme_override_font_sizes/font_size = 20
+text = "总计 0"
+horizontal_alignment = 1
 
 [node name="Banner" type="Label" parent="."]
 unique_name_in_owner = true
@@ -128,7 +324,10 @@ offset_right = 560.0
 offset_bottom = 312.0
 grow_horizontal = 2
 horizontal_alignment = 1
-theme_override_font_sizes/font_size = 36
+theme_override_colors/font_color = Color(0.94, 0.97, 1, 1)
+theme_override_colors/font_outline_color = Color(0.01, 0.02, 0.05, 0.85)
+theme_override_constants/outline_size = 6
+theme_override_font_sizes/font_size = 34
 
 [node name="InfoLabel" type="RichTextLabel" parent="."]
 unique_name_in_owner = true
@@ -141,6 +340,10 @@ offset_bottom = 368.0
 grow_horizontal = 2
 bbcode_enabled = true
 fit_content = true
+theme_override_colors/default_color = Color(0.8, 0.86, 0.96, 1)
+theme_override_colors/font_outline_color = Color(0.01, 0.02, 0.05, 0.75)
+theme_override_constants/outline_size = 4
+theme_override_font_sizes/normal_font_size = 19
 
 [node name="Big" type="Label" parent="."]
 unique_name_in_owner = true
@@ -153,6 +356,10 @@ offset_bottom = 560.0
 grow_horizontal = 2
 horizontal_alignment = 1
 vertical_alignment = 1
+theme_override_colors/font_color = Color(1, 0.94, 0.84, 1)
+theme_override_colors/font_outline_color = Color(0.01, 0.02, 0.05, 0.85)
+theme_override_constants/outline_size = 6
+theme_override_font_sizes/font_size = 32
 
 [node name="SelSum" type="Control" parent="."]
 unique_name_in_owner = true
@@ -178,7 +385,7 @@ offset_right = 60.0
 offset_bottom = 120.0
 grow_horizontal = 2
 mouse_filter = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_selsum_ring")
+theme_override_styles/panel = SubResource("SB_ring")
 
 [node name="SelSumValue" type="Label" parent="SelSum/SelSumRing"]
 unique_name_in_owner = true
@@ -188,8 +395,8 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
-theme_override_colors/font_color = Color(0.12, 0.32, 0.78, 1)
-theme_override_font_sizes/font_size = 64
+theme_override_colors/font_color = Color(0.31, 0.89, 1, 1)
+theme_override_font_sizes/font_size = 58
 text = "0"
 horizontal_alignment = 1
 vertical_alignment = 1
@@ -204,18 +411,48 @@ grow_horizontal = 2
 grow_vertical = 0
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.62, 0.72, 0.92, 1)
+theme_override_colors/font_outline_color = Color(0.01, 0.02, 0.05, 0.85)
+theme_override_constants/outline_size = 4
 theme_override_font_sizes/font_size = 18
-text = "我方选骰合计"
+text = "我方骰子点数"
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="RoundLabel" type="Label" parent="."]
+[node name="RoundChip" type="PanelContainer" parent="."]
+offset_left = 44.0
+offset_top = 418.0
+offset_right = 292.0
+offset_bottom = 510.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("SB_chip")
+
+[node name="RoundHBox" type="HBoxContainer" parent="RoundChip"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="RoundBar" type="ColorRect" parent="RoundChip/RoundHBox"]
+custom_minimum_size = Vector2(4, 56)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+color = Color(0.31, 0.89, 1, 0.85)
+
+[node name="RoundVBox" type="VBoxContainer" parent="RoundChip/RoundHBox"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_constants/separation = 0
+
+[node name="RoundCaption" type="Label" parent="RoundChip/RoundHBox/RoundVBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.31, 0.89, 1, 0.7)
+theme_override_font_sizes/font_size = 13
+text = "R O U N D"
+
+[node name="RoundLabel" type="Label" parent="RoundChip/RoundHBox/RoundVBox"]
 unique_name_in_owner = true
-offset_left = 40.0
-offset_top = 480.0
-offset_right = 260.0
-offset_bottom = 540.0
-theme_override_font_sizes/font_size = 32
+layout_mode = 2
+theme_override_colors/font_color = Color(0.93, 0.96, 1, 1)
+theme_override_font_sizes/font_size = 42
 
 [node name="DiceTip" type="Label" parent="."]
 unique_name_in_owner = true
@@ -227,8 +464,10 @@ offset_right = 560.0
 offset_bottom = 692.0
 grow_horizontal = 2
 horizontal_alignment = 1
-theme_override_colors/font_color = Color(0.72, 0.76, 0.86, 1)
-theme_override_font_sizes/font_size = 20
+theme_override_colors/font_color = Color(0.68, 0.74, 0.86, 1)
+theme_override_colors/font_outline_color = Color(0.01, 0.02, 0.05, 0.75)
+theme_override_constants/outline_size = 4
+theme_override_font_sizes/font_size = 18
 
 [node name="DiceRow" type="HBoxContainer" parent="."]
 unique_name_in_owner = true
@@ -241,6 +480,40 @@ offset_bottom = 870.0
 grow_horizontal = 2
 theme_override_constants/separation = 16
 alignment = 1
+
+[node name="PlayerDiceBlock" type="VBoxContainer" parent="."]
+unique_name_in_owner = true
+visible = false
+offset_left = 1036.0
+offset_top = 718.0
+offset_right = 1540.0
+offset_bottom = 906.0
+theme_override_constants/separation = 4
+
+[node name="PlayerDiceTotal" type="Label" parent="PlayerDiceBlock"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 22)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.31, 0.89, 1, 1)
+theme_override_font_sizes/font_size = 20
+text = "总计 0"
+horizontal_alignment = 1
+
+[node name="PlayerDice" type="GridContainer" parent="PlayerDiceBlock"]
+unique_name_in_owner = true
+layout_mode = 2
+columns = 5
+theme_override_constants/h_separation = 6
+theme_override_constants/v_separation = 4
+
+[node name="PlayerDiceLabel" type="Label" parent="PlayerDiceBlock"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 22)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.6, 0.67, 0.8, 1)
+theme_override_font_sizes/font_size = 15
+text = "我方所选"
+horizontal_alignment = 1
 
 [node name="RollView" type="SubViewportContainer" parent="."]
 unique_name_in_owner = true
@@ -273,7 +546,10 @@ offset_right = 560.0
 offset_bottom = 910.0
 grow_horizontal = 2
 horizontal_alignment = 1
-theme_override_font_sizes/font_size = 24
+theme_override_colors/font_color = Color(0.62, 0.69, 0.82, 1)
+theme_override_colors/font_outline_color = Color(0.01, 0.02, 0.05, 0.75)
+theme_override_constants/outline_size = 4
+theme_override_font_sizes/font_size = 20
 autowrap_mode = 3
 
 [node name="PlayerBar" type="PanelContainer" parent="."]
@@ -281,23 +557,34 @@ offset_left = 360.0
 offset_top = 910.0
 offset_right = 1560.0
 offset_bottom = 1064.0
+theme_override_styles/panel = SubResource("SB_panel")
 
 [node name="PlayerVBox" type="VBoxContainer" parent="PlayerBar"]
 layout_mode = 2
+theme_override_constants/separation = 4
 
 [node name="PlayerRow" type="HBoxContainer" parent="PlayerBar/PlayerVBox"]
 layout_mode = 2
-theme_override_constants/separation = 24
+theme_override_constants/separation = 18
+
+[node name="PlayerTag" type="Label" parent="PlayerBar/PlayerVBox/PlayerRow"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_colors/font_color = Color(0.31, 0.89, 1, 0.85)
+theme_override_font_sizes/font_size = 22
+text = "我方"
 
 [node name="PlayerName" type="Label" parent="PlayerBar/PlayerVBox/PlayerRow"]
 unique_name_in_owner = true
 layout_mode = 2
+theme_override_colors/font_color = Color(0.93, 0.96, 1, 1)
 theme_override_font_sizes/font_size = 30
 
 [node name="PlayerHp" type="Label" parent="PlayerBar/PlayerVBox/PlayerRow"]
 unique_name_in_owner = true
 layout_mode = 2
-theme_override_font_sizes/font_size = 30
+theme_override_colors/font_color = Color(0.96, 0.66, 0.74, 1)
+theme_override_font_sizes/font_size = 26
 
 [node name="PlayerHpBar" type="ProgressBar" parent="PlayerBar/PlayerVBox/PlayerRow"]
 unique_name_in_owner = true
@@ -311,21 +598,24 @@ show_percentage = false
 [node name="PlayerYc" type="Label" parent="PlayerBar/PlayerVBox/PlayerRow"]
 unique_name_in_owner = true
 layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.78, 0.45, 1)
+theme_override_font_sizes/font_size = 19
 
 [node name="PlayerPassive" type="RichTextLabel" parent="PlayerBar/PlayerVBox"]
 unique_name_in_owner = true
 layout_mode = 2
 bbcode_enabled = true
 fit_content = true
-theme_override_font_sizes/normal_font_size = 22
+theme_override_colors/default_color = Color(0.72, 0.78, 0.9, 1)
+theme_override_font_sizes/normal_font_size = 18
 
 [node name="PlayerStatus" type="RichTextLabel" parent="PlayerBar/PlayerVBox"]
 unique_name_in_owner = true
 layout_mode = 2
 bbcode_enabled = true
 fit_content = true
-theme_override_font_sizes/normal_font_size = 22
-theme_override_colors/default_color = Color(1, 0.82, 0.45, 1)
+theme_override_colors/default_color = Color(1, 0.78, 0.45, 1)
+theme_override_font_sizes/normal_font_size = 18
 
 [node name="BtnColumn" type="VBoxContainer" parent="."]
 anchor_left = 1.0
@@ -344,19 +634,121 @@ theme_override_constants/separation = 24
 unique_name_in_owner = true
 layout_mode = 2
 custom_minimum_size = Vector2(260, 120)
+theme_override_colors/font_color = Color(0.88, 0.92, 0.98, 1)
+theme_override_colors/font_disabled_color = Color(0.42, 0.47, 0.57, 1)
+theme_override_font_sizes/font_size = 20
+theme_override_styles/normal = SubResource("SB_btn")
+theme_override_styles/hover = SubResource("SB_btn_hover")
+theme_override_styles/pressed = SubResource("SB_btn_hover")
+theme_override_styles/disabled = SubResource("SB_btn_dis")
 text = "投曜彩骰"
 
 [node name="BtnReroll" type="Button" parent="BtnColumn"]
 unique_name_in_owner = true
 layout_mode = 2
 custom_minimum_size = Vector2(260, 120)
+theme_override_colors/font_color = Color(0.88, 0.92, 0.98, 1)
+theme_override_colors/font_disabled_color = Color(0.42, 0.47, 0.57, 1)
+theme_override_font_sizes/font_size = 20
+theme_override_styles/normal = SubResource("SB_btn")
+theme_override_styles/hover = SubResource("SB_btn_hover")
+theme_override_styles/pressed = SubResource("SB_btn_hover")
+theme_override_styles/disabled = SubResource("SB_btn_dis")
 text = "重投"
 
 [node name="BtnConfirm" type="Button" parent="BtnColumn"]
 unique_name_in_owner = true
 layout_mode = 2
 custom_minimum_size = Vector2(260, 120)
+theme_override_colors/font_color = Color(0.88, 0.92, 0.98, 1)
+theme_override_colors/font_disabled_color = Color(0.42, 0.47, 0.57, 1)
+theme_override_font_sizes/font_size = 20
+theme_override_styles/normal = SubResource("SB_btn")
+theme_override_styles/hover = SubResource("SB_btn_hover")
+theme_override_styles/pressed = SubResource("SB_btn_hover")
+theme_override_styles/disabled = SubResource("SB_btn_dis")
 text = "确认选骰"
+
+[node name="RailEChip" type="PanelContainer" parent="."]
+offset_left = 44.0
+offset_top = 118.0
+offset_right = 248.0
+offset_bottom = 188.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("SB_chip")
+
+[node name="RailEHBox" type="HBoxContainer" parent="RailEChip"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="RailENum" type="Label" parent="RailEChip/RailEHBox"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_colors/font_color = Color(0.31, 0.89, 1, 1)
+theme_override_font_sizes/font_size = 24
+text = "01"
+
+[node name="RailEText" type="VBoxContainer" parent="RailEChip/RailEHBox"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_constants/separation = 0
+
+[node name="RailEName" type="Label" parent="RailEChip/RailEHBox/RailEText"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.93, 0.96, 1, 1)
+theme_override_font_sizes/font_size = 26
+text = "敌手"
+
+[node name="RailESub" type="Label" parent="RailEChip/RailEHBox/RailEText"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.31, 0.89, 1, 0.7)
+theme_override_font_sizes/font_size = 10
+text = "E N E M Y"
+
+[node name="RailPChip" type="PanelContainer" parent="."]
+offset_left = 44.0
+offset_top = 828.0
+offset_right = 248.0
+offset_bottom = 898.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("SB_chip")
+
+[node name="RailPHBox" type="HBoxContainer" parent="RailPChip"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="RailPNum" type="Label" parent="RailPChip/RailPHBox"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_colors/font_color = Color(0.31, 0.89, 1, 1)
+theme_override_font_sizes/font_size = 24
+text = "02"
+
+[node name="RailPText" type="VBoxContainer" parent="RailPChip/RailPHBox"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_constants/separation = 0
+
+[node name="RailPName" type="Label" parent="RailPChip/RailPHBox/RailPText"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.93, 0.96, 1, 1)
+theme_override_font_sizes/font_size = 26
+text = "我方"
+
+[node name="RailPSub" type="Label" parent="RailPChip/RailPHBox/RailPText"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.31, 0.89, 1, 0.7)
+theme_override_font_sizes/font_size = 10
+text = "P L A Y E R"
+
+[node name="Version" type="Label" parent="."]
+offset_left = 44.0
+offset_top = 1030.0
+offset_right = 320.0
+offset_bottom = 1052.0
+theme_override_colors/font_color = Color(0.3, 0.36, 0.47, 1)
+theme_override_font_sizes/font_size = 14
+text = "NIGHT-LAB · v1.0"
 
 [node name="YcDim" type="ColorRect" parent="."]
 unique_name_in_owner = true
@@ -379,6 +771,7 @@ offset_top = 100.0
 offset_right = -40.0
 offset_bottom = 600.0
 grow_horizontal = 0
+theme_override_styles/panel = SubResource("SB_popup")
 
 [node name="YcVBox" type="VBoxContainer" parent="YcPopup"]
 layout_mode = 2
@@ -388,14 +781,16 @@ theme_override_constants/separation = 12
 unique_name_in_owner = true
 layout_mode = 2
 horizontal_alignment = 1
-theme_override_font_sizes/font_size = 30
+theme_override_colors/font_color = Color(0.93, 0.96, 1, 1)
+theme_override_font_sizes/font_size = 26
 
 [node name="YcIntro" type="RichTextLabel" parent="YcPopup/YcVBox"]
 unique_name_in_owner = true
 layout_mode = 2
 bbcode_enabled = true
 fit_content = true
-theme_override_font_sizes/normal_font_size = 22
+theme_override_colors/default_color = Color(0.78, 0.84, 0.94, 1)
+theme_override_font_sizes/normal_font_size = 18
 
 [node name="YcFaces" type="GridContainer" parent="YcPopup/YcVBox"]
 unique_name_in_owner = true
@@ -408,7 +803,8 @@ theme_override_constants/v_separation = 10
 unique_name_in_owner = true
 layout_mode = 2
 horizontal_alignment = 1
-theme_override_font_sizes/font_size = 26
+theme_override_colors/font_color = Color(1, 0.78, 0.45, 1)
+theme_override_font_sizes/font_size = 20
 
 [node name="YcBtnRow" type="HBoxContainer" parent="YcPopup/YcVBox"]
 layout_mode = 2
@@ -419,12 +815,18 @@ theme_override_constants/separation = 24
 unique_name_in_owner = true
 layout_mode = 2
 custom_minimum_size = Vector2(160, 56)
+theme_override_font_sizes/font_size = 18
 text = "使用"
 
 [node name="YcCloseBtn" type="Button" parent="YcPopup/YcVBox/YcBtnRow"]
 unique_name_in_owner = true
 layout_mode = 2
 custom_minimum_size = Vector2(160, 56)
+theme_override_colors/font_color = Color(0.88, 0.92, 0.98, 1)
+theme_override_font_sizes/font_size = 18
+theme_override_styles/normal = SubResource("SB_btn")
+theme_override_styles/hover = SubResource("SB_btn_hover")
+theme_override_styles/pressed = SubResource("SB_btn_hover")
 text = "关闭"
 
 [node name="SummaryView" type="Control" parent="."]
@@ -456,6 +858,7 @@ offset_right = 520.0
 offset_bottom = 260.0
 grow_horizontal = 2
 grow_vertical = 2
+theme_override_styles/panel = SubResource("SB_sum")
 
 [node name="SumVBox" type="VBoxContainer" parent="SummaryView/SumPanel"]
 layout_mode = 2
@@ -465,7 +868,8 @@ theme_override_constants/separation = 16
 unique_name_in_owner = true
 layout_mode = 2
 horizontal_alignment = 1
-theme_override_font_sizes/font_size = 40
+theme_override_colors/font_color = Color(0.93, 0.96, 1, 1)
+theme_override_font_sizes/font_size = 34
 
 [node name="SumStats" type="RichTextLabel" parent="SummaryView/SumPanel/SumVBox"]
 unique_name_in_owner = true
@@ -473,10 +877,17 @@ layout_mode = 2
 size_flags_vertical = 3
 bbcode_enabled = true
 fit_content = true
-theme_override_font_sizes/normal_font_size = 26
+theme_override_colors/default_color = Color(0.8, 0.86, 0.95, 1)
+theme_override_font_sizes/normal_font_size = 22
 
 [node name="SumBtn" type="Button" parent="SummaryView/SumPanel/SumVBox"]
 unique_name_in_owner = true
 layout_mode = 2
 custom_minimum_size = Vector2(0, 64)
+theme_override_font_sizes/font_size = 24
 text = "返回选卡"
+
+[node name="Bgm" type="AudioStreamPlayer" parent="."]
+stream = ExtResource("5")
+volume_db = -8.0
+script = ExtResource("4")

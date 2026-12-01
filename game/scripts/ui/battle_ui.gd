@@ -8,6 +8,7 @@ var rng: GameRng
 var ai: AIController
 var _phase: String = ""
 var _human_active: bool = false
+var _active_idx: int = -1   # 当前正在选骰的一方：0=我方，1=对方，-1=无人选骰
 var _sel: Array = []
 var _need: int = 0
 var _en_rolled: bool = false
@@ -16,15 +17,27 @@ var _phase_done: bool = false   # 人类阶段是否已成功确认（_on_confir
 var _roll_done: bool = false    # 当前投骰演出是否已收到 finished（看门狗用）
 var _roll_cb: Callable         # 当前投骰的 finished 回调（超时/重入时断开，防串台）
 var _leaving: bool = false      # 防止总结页重复切场景
-var _enemy_sum_shown: bool = false   # 敌方提交选骰后短暂展示其点数合计（页面中心）
+# 中心合计隐藏分两个原因，避免「动画结束」把结算/终局的隐藏状态错误恢复：
+#   _sum_anim_hidden  = 投骰/重投/曜彩 3D 演出期间
+#   _sum_phase_hidden = 结算/终局/超时/断线等非选骰阶段
+var _sum_anim_hidden: bool = false
+var _sum_phase_hidden: bool = false
+var _sum_hidden: bool = false   # 派生缓存 = 上面任一为真
+var _enemy_live_ids: Array = [] # LAN 对手当前实时选骰（die.id；仅显示，不参与结算）
+var _lan_cur_phase: String = "" # 当前阶段（attack/defense，用于拒绝过期选骰预览）
+# 拖拽选骰：按住左键从左/右滑过多个骰子，按首个骰子的原状态统一选择或取消。
+var _drag_active: bool = false
+var _drag_select: bool = true
+var _drag_start: Die
+var _drag_moved: bool = false
+var _drag_touched := {}
+var _drag_suppress_die: Die
+var _drag_suppress_until: int = 0
 var _lan: LanSession
 var _lan_host: bool = false
 var _lan_view_idx: int = 0
 var _lan_local_idx: int = 0
 var _lan_revision: int = 0
-var _lan_applied_rev: int = 0
-var _lan_pending_data: Dictionary = {}
-var _lan_pending_meta: Dictionary = {}
 var _lan_remote_actions: Array = []
 var _lan_last_action_seq: int = 0
 var _lan_action_pending: bool = false
@@ -35,8 +48,13 @@ var _lan_human_deadline_ms: int = 0
 var _lan_end_reason: String = ""
 var _lan_force_end: bool = false
 var _lan_first_snapshot: bool = true
-var _lan_net_label: Label
-var _lan_result_winner: int = -1
+var _lan_boot_rev: int = -1          # 已尝试恢复过的开局快照 revision（坏快照不逐帧重试）
+var _lan_restore_fails: int = 0      # 连续快照恢复失败次数（防御性：坏包不能静默卡死）
+var _lan_anim_queue: Array = []   # 客机待播放的动画：[{kind, idx, ids, quick}]
+var _lan_animating: bool = false
+var _lan_result_pending: bool = false
+var _lan_result_seen: bool = false
+var _mode_label: Label
 var _rematch_btn: Button
 var _rematch_pending: bool = false
 var lan_action_timeout_ms: int = 60000
@@ -57,8 +75,13 @@ var lan_action_timeout_ms: int = 60000
 @onready var banner: Label = %Banner
 @onready var big: Label = %Big
 @onready var sel_sum: Control = %SelSum
+@onready var sel_sum_ring: Panel = %SelSumRing
 @onready var sel_sum_value: Label = %SelSumValue
 @onready var sel_sum_title: Label = %SelSumTitle
+@onready var player_dice_block: VBoxContainer = %PlayerDiceBlock
+@onready var player_dice: GridContainer = %PlayerDice
+@onready var player_dice_total: Label = %PlayerDiceTotal
+@onready var player_dice_label: Label = %PlayerDiceLabel
 @onready var info_label: RichTextLabel = %InfoLabel
 @onready var player_passive: RichTextLabel = %PlayerPassive
 @onready var player_name: Label = %PlayerName
@@ -94,9 +117,15 @@ var _badge_def := {}   # idx -> Label：防等级徽章
 var _hit_seen: int = 0 # battle.hits 已消费到的位置（每次掉血只飘一次字/闪一次红）
 var _die_views := {}   # Die -> DieView：玩家候选行池化，避免每次 refresh 重建 SubViewport
 var _enemy_views := {} # Die -> DieView：敌方骰块（信息条框外）缩小行池化
+var _player_views := {} # Die -> DieView：我方已选骰块（右下，与敌方骰块中心对称）池化
+var _sum_style_own: StyleBoxFlat
+var _sum_style_enemy: StyleBoxFlat
+var _sum_side: int = -1   # 当前中心圆环阵营：0=我方、1=对方；-1=尚未套过样式
 var _primary: ButtonStyles
 
 func _ready() -> void:
+	# 拖拽兜底只在按住左键期间需要；平时关闭 _process，避免每帧空转。
+	set_process(false)
 	rng = GameRng.new()
 	ai = AIController.new()
 	battle = Battle.new()
@@ -150,6 +179,15 @@ func _ready() -> void:
 	_style_hp_bar(player_hp_bar)
 	_pad_info_bar(enemy_bar)
 	_pad_info_bar(player_bar)
+	# 中心合计圆环按当前选骰方换色：我方蓝、敌方红。复制场景里已有的蓝环样式，
+	# 避免在脚本里重复定义一套 StyleBox 的圆角/描边参数。
+	var base_ring: StyleBox = sel_sum_ring.get_theme_stylebox("panel")
+	if base_ring is StyleBoxFlat:
+		_sum_style_own = (base_ring as StyleBoxFlat).duplicate()
+		_sum_style_enemy = (base_ring as StyleBoxFlat).duplicate()
+		_sum_style_enemy.bg_color = Color(0.094, 0.031, 0.055, 0.82)
+		_sum_style_enemy.border_color = Color(SUM_ENEMY_COLOR.r, SUM_ENEMY_COLOR.g, SUM_ENEMY_COLOR.b, 0.85)
+		_sum_style_enemy.shadow_color = Color(SUM_ENEMY_COLOR.r, SUM_ENEMY_COLOR.g, SUM_ENEMY_COLOR.b, 0.25)
 	_primary = ButtonStyles.new()
 	_primary.apply_primary(sum_btn, true)
 	_rematch_btn = Button.new()
@@ -166,10 +204,14 @@ func _ready() -> void:
 		_fit_sum_panel())
 	_fit_yc_popup()
 	_fit_sum_panel()
-	_setup_lan_ui()
+	_setup_mode_ui()
 	if battle.players.size() == 2:
 		_refresh_static()
 	_reconcile_lan_finished()
+	# 客机 UI 完全就绪后再通知主机开局，确保第一段投骰动画不会早于
+	# snapshot_received 绑定而丢失（否则两端动画数量会不一致）。
+	if _lan != null and not _lan_host:
+		_lan.send_battle_ready()
 	_run()
 
 # 初始化失败（角色表为空/Battle.setup 拒绝）：不能停在无响应的战斗界面；
@@ -178,6 +220,10 @@ func _fail_to_select(msg: String) -> void:
 	push_error("battle_ui: " + msg)
 	banner.text = msg
 	big.text = ""
+	# 联机初始化失败时不能让对端继续等一个不存在的战斗场景：结束会话后回选卡。
+	if _lan != null and is_instance_valid(_lan):
+		_lan.close_session()
+		_lan = null
 	await get_tree().process_frame
 	if not is_inside_tree():
 		return
@@ -191,6 +237,7 @@ func _prepare_lan_battle() -> bool:
 	_lan_view_idx = 0 if _lan_host else 1
 	_lan.action_received.connect(_on_lan_action)
 	_lan.action_ack.connect(_on_lan_action_ack)
+	_lan.selection_preview_received.connect(_on_lan_selection_preview)
 	_lan.result_received.connect(_on_lan_result)
 	_lan.session_ended.connect(_on_lan_session_ended)
 	_lan.connection_failed.connect(_on_lan_connection_failed)
@@ -222,27 +269,31 @@ func _reconcile_lan_finished() -> void:
 		_lan_force_end = true
 		_lan_end_reason = "联机已结束"
 
-func _setup_lan_ui() -> void:
-	if _lan == null:
-		return
-	_lan_net_label = Label.new()
+func _setup_mode_ui() -> void:
+	# 单机/联机都显示同一块左上角状态标签（同位置、同字体、同三行），
+	# 保证两种模式的战斗画面布局完全一致；联机时额外带主机/客机昵称与★本地标记。
+	_mode_label = Label.new()
 	# 左上角可用宽度只到敌方信息条（x=360）；单行长昵称会压住敌方条，
 	# 因此固定 330px 宽、最多三行，昵称上限 16 字符也不会越界。
-	_lan_net_label.add_theme_font_size_override("font_size", 16)
-	_lan_net_label.add_theme_color_override("font_color", Color(0.82, 0.84, 0.90))
-	_lan_net_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_lan_net_label.position = Vector2(20, 12)
-	_lan_net_label.custom_minimum_size = Vector2(330, 96)
-	_lan_net_label.size = Vector2(330, 96)
-	_lan_net_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_lan_net_label.clip_text = true
-	var host_nick: String = _lan.local_nick if _lan_host else _lan.remote_nick
-	var client_nick: String = _lan.remote_nick if _lan_host else _lan.local_nick
-	# ★ 标本地玩家，避免“（你）”把 16 字符昵称顶到下一行被裁掉。
-	_lan_net_label.text = "局域网联机（★=你）\n主机：%s%s\n客机：%s%s" % [
-		"★" if _lan_host else "", host_nick,
-		"★" if not _lan_host else "", client_nick]
-	add_child(_lan_net_label)
+	_mode_label.add_theme_font_size_override("font_size", 16)
+	_mode_label.add_theme_color_override("font_color", Color(0.82, 0.84, 0.90))
+	_mode_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_mode_label.position = Vector2(20, 12)
+	_mode_label.custom_minimum_size = Vector2(330, 96)
+	_mode_label.size = Vector2(330, 96)
+	_mode_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mode_label.clip_text = true
+	if _lan != null:
+		var host_nick: String = _lan.local_nick if _lan_host else _lan.remote_nick
+		var client_nick: String = _lan.remote_nick if _lan_host else _lan.local_nick
+		# ★ 标本地玩家，避免“（你）”把 16 字符昵称顶到下一行被裁掉。
+		_mode_label.text = "局域网联机（★=你）\n主机：%s%s\n客机：%s%s" % [
+			"★" if _lan_host else "", host_nick,
+			"★" if not _lan_host else "", client_nick]
+	else:
+		_mode_label.text = "单机对战（★=你）\n我方：%s\n敌方：%s（AI）" % [
+			battle.players[0].cfg.name, battle.players[1].cfg.name]
+	add_child(_mode_label)
 
 func _style_hp_bar(bar: ProgressBar) -> void:
 	bar.show_percentage = false
@@ -275,6 +326,10 @@ func _wait(sec: float) -> bool:
 	while elapsed < sec:
 		if not is_inside_tree():
 			return false
+		# 联机已判负/超时/断线后不再等满演出时间：让终局界面尽快出现，
+		# 也避免在会话结束后继续推进回合（_run_lan_host 会先检查 force_end）。
+		if _lan != null and _lan_force_end:
+			return is_inside_tree()
 		await get_tree().process_frame
 		elapsed += get_process_delta_time()
 	return is_inside_tree()
@@ -344,6 +399,15 @@ const ENEMY_DICE_GAP := 4.0
 const INFO_LAYOUT_MIN_W := 100.0
 # 骰块每行最多 5 颗：5 颗仍不越过居中横幅文字，第 6 颗（曜彩骰）自动换第二行
 const ENEMY_DICE_COLS := 5
+const PLAYER_DICE_COLS := 5
+# 我方已选骰块与敌方骰块中心对称：敌块左缘 380，我方右缘取 1920-380=1540；
+# 底部贴到玩家信息条上沿（910）前 4px，避免压住面板。
+const PLAYER_DICE_RIGHT := 1540.0
+const PLAYER_DICE_BOTTOM := 906.0
+const SUM_OWN_COLOR := Color(0.31, 0.89, 1, 1)
+const SUM_ENEMY_COLOR := Color(1, 0.36, 0.40, 1)
+const SUM_OWN_TITLE := Color(0.62, 0.72, 0.92, 1)
+const SUM_ENEMY_TITLE := Color(1, 0.64, 0.68, 0.92)
 # 选骰提示颜色：选够=金色，未选够=灰蓝
 const DICE_TIP_READY := Color(1.0, 0.85, 0.3)
 const DICE_TIP_IDLE := Color(0.72, 0.74, 0.80)
@@ -442,8 +506,10 @@ func refresh() -> void:
 		# 只展示仍在骰池里的实体，避免「总计」把已消失的骰子算进去
 		en_dice = _enemy_selected(en)
 		en_dice.sort_custom(_die_less)
-	elif _en_rolled or battle.round > 1:
-		# 守方本回合尚未重投时，显示其上回合投出的骰子（同原作；第 1 回合无历史）
+	else:
+		# 本回合尚未提交：始终显示敌方当前骰行。未投掷的骰子 value=0，
+		# DieView 显示占位「1」（核心点数仍为 0，tooltip 仍为“未投掷”）；
+		# 第 2 回合起未重投前仍显示上回合点数（同原作）。
 		en_dice = en.dice.duplicate()
 		en_dice.sort_custom(_die_less)
 	_sync_enemy_row(en, en_dice)
@@ -453,6 +519,7 @@ func refresh() -> void:
 	var hint_pas: Array = _hint_passives(me) if _human_active else []
 	var fx_hints: Dictionary = _die_fx_hints(me, _need) if _human_active else {}
 	_sync_dice_row(my_dice, fx_hints, hint_pas)
+	_sync_player_selected_row(_own_selected())
 	var has_yc: bool = me.yc_name != ""
 	btn_yc.disabled = not _human_active or not has_yc
 	if not has_yc:
@@ -525,23 +592,128 @@ func _enemy_selected(en: Dictionary) -> Array:
 			out.append(d)
 	return out
 
-# 页面中心选骰合计（参考原作蓝色圆环）：玩家选骰时随点选实时更新；
-# 敌方提交选骰后短暂显示其合计，让「对手选了多少点」一眼可读。
-# 求和统一走 Battle.dice_sum，与攻击值预览/结算/敌方骰块「总计」同一口径。
+# 页面中心只显示「当前正在选骰的一方」的骰子点数（参考原作大圆环）：
+# 我方选骰时蓝色，对手选骰时红色；无人选骰/演出/结算/终局时隐藏。
+# 非选骰方已提交的合计不再放中心，而是贴在各自骰块旁（见 _sync_enemy_row /
+# _sync_player_selected_row），便于防御方同时比较双方。
 func _update_sel_sum() -> void:
-	var show: bool = _human_active or _enemy_sum_shown
-	sel_sum.visible = show
-	if not show:
+	if battle == null or battle.players.size() != 2:
+		sel_sum.visible = false
 		return
-	var total := 0
-	if _human_active:
-		total = Battle.dice_sum(_sel)
-		sel_sum_title.text = "我方选骰合计"
-	else:
-		var en: Dictionary = battle.players[1]
-		total = Battle.dice_sum(_enemy_selected(en))
-		sel_sum_title.text = "敌方选骰合计"
-	sel_sum_value.text = str(total)
+	var show_sum: bool = not _sum_hidden and battle.winner < 0 and _active_idx >= 0
+	sel_sum.visible = show_sum
+	if not show_sum:
+		return
+	if _active_idx == 0:
+		_set_sum_side(false)
+		var own_txt: String = str(Battle.dice_sum(_sel))
+		if sel_sum_value.text != own_txt:
+			sel_sum_value.text = own_txt
+		return
+	_set_sum_side(true)
+	# 对手正在选骰：LAN 用实时预览；没有预览包时退回已提交合计（PVE AI 一次性提交）。
+	var enemy_total: int = _enemy_sum_now()
+	var enemy_txt: String = str(maxi(0, enemy_total))
+	if sel_sum_value.text != enemy_txt:
+		sel_sum_value.text = enemy_txt
+
+# 对手当前可见合计：LAN 实时预览优先，其次已提交的 players[1].sel；
+# 都没有返回 -1（调用方按 0 显示）。预览只作 UI，不参与权威结算。
+func _enemy_sum_now() -> int:
+	if battle == null or battle.players.size() != 2:
+		return -1
+	var live: Array = _enemy_live_dice()
+	if not live.is_empty():
+		return Battle.dice_sum(live)
+	if _en_committed:
+		var shown: Array = _enemy_selected(battle.players[1])
+		if not shown.is_empty():
+			return Battle.dice_sum(shown)
+	return -1
+
+# 中心合计的阵营配色/标题：敌方用红色，我方用蓝色（用户 2026-12-01 口径）。
+# 只在阵营切换时重套 StyleBox/颜色，避免每个 SELECTION 预览包都触发一次主题重算。
+func _set_sum_side(enemy: bool) -> void:
+	var side := 1 if enemy else 0
+	if _sum_side == side:
+		return
+	_sum_side = side
+	if _sum_style_own != null and _sum_style_enemy != null:
+		sel_sum_ring.add_theme_stylebox_override("panel",
+			_sum_style_enemy if enemy else _sum_style_own)
+	sel_sum_value.add_theme_color_override("font_color", SUM_ENEMY_COLOR if enemy else SUM_OWN_COLOR)
+	sel_sum_title.text = "敌方骰子点数" if enemy else "我方骰子点数"
+	sel_sum_title.add_theme_color_override("font_color", SUM_ENEMY_TITLE if enemy else SUM_OWN_TITLE)
+
+# 中心合计隐藏的两类原因分开管理：动画结束只清动画标志，不会误恢复结算/终局的隐藏。
+func _refresh_sum_hidden() -> void:
+	_sum_hidden = _sum_anim_hidden or _sum_phase_hidden
+	_update_sel_sum()
+
+func _set_sum_anim_hidden(hidden: bool) -> void:
+	_sum_anim_hidden = hidden
+	_refresh_sum_hidden()
+
+func _set_sum_phase_hidden(hidden: bool) -> void:
+	_sum_phase_hidden = hidden
+	_refresh_sum_hidden()
+
+func _reset_sum_hidden() -> void:
+	_sum_anim_hidden = false
+	_sum_phase_hidden = false
+	_refresh_sum_hidden()
+
+# LAN 对手实时选骰预览：把 id 映射回客机视图下的敌方骰（players[1]）。
+# 任一 id 已不在当前骰池（迟到包/换回合）就整包丢弃，避免显示过期合计。
+func _enemy_live_dice() -> Array:
+	var out: Array = []
+	if _enemy_live_ids.is_empty() or battle == null or battle.players.size() != 2:
+		return out
+	var by_id := {}
+	for d in battle.players[1].dice:
+		by_id[int(d.id)] = d
+	for raw_id in _enemy_live_ids:
+		var d: Die = by_id.get(int(raw_id))
+		if d == null:
+			return []
+		out.append(d)
+	return out
+
+func _clear_enemy_preview() -> void:
+	_enemy_live_ids.clear()
+
+# 客机/主机都可能在选骰过程中收到对手的实时预览；只在对手阶段且未提交时接受。
+# 预览只影响敌方合计数字，不走整页 refresh（避免提前消费掉血飘字等副作用）。
+func _on_lan_selection_preview(ids: Array, round_no: int, phase: String) -> void:
+	if _lan == null or _lan_force_end or _human_active or _en_committed:
+		return
+	if battle == null or battle.players.size() != 2:
+		return
+	if round_no != battle.round or phase != _lan_cur_phase or _lan_cur_phase == "":
+		return
+	var by_id := {}
+	for d in battle.players[1].dice:
+		by_id[int(d.id)] = true
+	var clean: Array = []
+	for raw_id in ids:
+		var id := int(raw_id)
+		if not by_id.has(id):
+			return
+		clean.append(id)
+	# 可靠 RPC 可能重发/重复（例如提交前最后一次预览），内容相同不再重绘
+	if clean == _enemy_live_ids:
+		return
+	_enemy_live_ids = clean
+	_update_sel_sum()
+
+# 本地选骰变化时把 die.id 发给对手（仅 UI 预览；值仍由主机 Battle 权威决定）。
+func _lan_send_preview() -> void:
+	if _lan == null or battle == null:
+		return
+	var ids: Array = []
+	for d in _sel:
+		ids.append(int(d.id))
+	_lan.send_selection_preview(ids, battle.round, _phase)
 
 # 按 Die 对象池化 DieView：玩家候选行与敌方行共用创建/复用逻辑，避免两处各写一份
 func _obtain_view(cache: Dictionary, parent: Node, d: Die, enemy: bool) -> DieView:
@@ -555,6 +727,10 @@ func _obtain_view(cache: Dictionary, parent: Node, d: Die, enemy: bool) -> DieVi
 		else:
 			v.setup(d)
 			v.die_pressed.connect(_on_die)
+			# 拖拽选骰只在玩家候选行启用：按下记录起点，滑动经过其他骰子统一选择/取消。
+			var btn: Button = v.get_die_button()
+			btn.button_down.connect(_on_die_button_down.bind(d))
+			btn.button_up.connect(_on_die_button_up.bind(d))
 		v.keyword_clicked.connect(_on_kw_meta)
 	else:
 		v.set_die(d)
@@ -585,8 +761,73 @@ func _sync_dice_row(my_dice: Array, fx_hints: Dictionary, hint_pas: Array = []) 
 		var lit: Dictionary = _die_hint_lit(me, d, _sel, hint_pas) if _human_active else {}
 		v.set_hint(_dice_hint_bbcode(d, fx_hints, lit))
 		v.set_tooltip(_die_text(d))
-		dice_row.move_child(v, i)
+		# refresh 频率很高（每次点选）；顺序已正确时不要重复 move_child 触发容器重排
+		if v.get_index() != i:
+			dice_row.move_child(v, i)
 	_prune_views(_die_views, dice_row, live)
+
+# 我方已提交的选择：右下骰块（与左上敌方骰块中心对称），只显示仍在骰池里的骰子。
+# 提交后候选行隐藏，所选骰子移到右下；新回合 round_open 清空 sel 后恢复候选行。
+func _own_selected() -> Array:
+	var out: Array = []
+	if battle == null or battle.players.is_empty():
+		return out
+	var me: Dictionary = battle.players[0]
+	for d in me.sel:
+		if me.dice.has(d):
+			out.append(d)
+	out.sort_custom(_die_less)
+	return out
+
+func _sync_player_selected_row(shown: Array) -> void:
+	var n: int = shown.size()
+	player_dice_block.visible = n > 0
+	if n == 0:
+		_prune_views(_player_views, player_dice, {})
+		return
+	dice_row.visible = false
+	var live := {}
+	for d in shown:
+		live[d] = true
+		var v: DieView = _obtain_view(_player_views, player_dice, d, true)
+		v.set_interactive(false)
+		v.set_dimmed(false)
+		v.set_selected(false)
+		v.set_locked(false)
+		var lit: Dictionary = _die_hint_lit(battle.players[0], d, shown) if d.is_yaocai() else {}
+		v.set_hint(_dice_hint_bbcode(d, {}, lit))
+		v.set_tooltip(_die_text(d))
+	_prune_views(_player_views, player_dice, live)
+	var pos := 0
+	for d in shown:
+		var v: DieView = _player_views.get(d)
+		if v != null:
+			if v.get_index() != pos:
+				player_dice.move_child(v, pos)
+			if not v.visible:
+				v.visible = true
+				v.arm_render()
+			pos += 1
+	var total_txt: String = "总计 %d" % Battle.dice_sum(shown)
+	if player_dice_total.text != total_txt:
+		player_dice_total.text = total_txt
+	player_dice_total.visible = true
+	# 右下块与敌方块同尺寸（96×132、5 列），右缘/底缘对齐镜像锚点；
+	# 第 6 颗自动换第二行，块向上生长，不压玩家信息条。
+	var h_sep: float = float(player_dice.get_theme_constant("h_separation"))
+	var v_sep: float = float(player_dice.get_theme_constant("v_separation"))
+	var cols: int = mini(n, PLAYER_DICE_COLS)
+	var rows: int = int(ceil(float(n) / float(PLAYER_DICE_COLS)))
+	var grid_w: float = float(cols) * DieView.ENEMY_SIZE.x + float(maxi(0, cols - 1)) * h_sep
+	var total_h: float = maxf(22.0, player_dice_total.get_combined_minimum_size().y)
+	var label_h: float = maxf(22.0, player_dice_label.get_combined_minimum_size().y)
+	var block_sep: float = float(player_dice_block.get_theme_constant("separation"))
+	var block_h: float = total_h + block_sep + float(rows) * DieView.ENEMY_SIZE.y \
+		+ float(maxi(0, rows - 1)) * v_sep + block_sep + label_h
+	player_dice_block.offset_right = PLAYER_DICE_RIGHT
+	player_dice_block.offset_left = PLAYER_DICE_RIGHT - maxf(grid_w, 120.0)
+	player_dice_block.offset_bottom = PLAYER_DICE_BOTTOM
+	player_dice_block.offset_top = PLAYER_DICE_BOTTOM - block_h
 
 # 敌方骰块（信息条框外、名字正下方；玩家候选行的缩小版，不可点击）：p.dice 全部保留视图，
 # 只显示本回合应展示的骰子（已提交=所选；否则=上回合/本回合投出）
@@ -613,7 +854,8 @@ func _sync_enemy_row(en: Dictionary, shown: Array) -> void:
 	for d in shown:
 		var v: DieView = _enemy_views.get(d)
 		if v != null:
-			enemy_dice.move_child(v, pos)
+			if v.get_index() != pos:
+				enemy_dice.move_child(v, pos)
 			if not v.visible:
 				v.visible = true
 				v.arm_render()   # 隐藏期间没有渲染，重新显示时补一帧
@@ -622,21 +864,30 @@ func _sync_enemy_row(en: Dictionary, shown: Array) -> void:
 		if not shown_set.has(d):
 			var v: DieView = _enemy_views.get(d)
 			if v != null:
-				enemy_dice.move_child(v, pos)
+				if v.get_index() != pos:
+					enemy_dice.move_child(v, pos)
 				v.visible = false
 				pos += 1
+	var total_h: float = 0.0
 	if _en_committed and shown.size() > 0:
-		enemy_dice_total.text = "总计 %d" % Battle.dice_sum(shown)
+		var total_txt: String = "总计 %d" % Battle.dice_sum(shown)
+		if enemy_dice_total.text != total_txt:
+			enemy_dice_total.text = total_txt
 		enemy_dice_total.visible = true
+		# 合计移到骰块下方（用户 2026-12-01 口径：对手合计在骰子下方）
+		total_h = maxf(22.0, enemy_dice_total.get_combined_minimum_size().y) \
+			+ float(enemy_dice_block.get_theme_constant("separation"))
 	else:
 		enemy_dice_total.visible = false
-	# 敌方骰块来源提示：本回合已提交 / 上回合残留 / 本回合已投
+	# 敌方骰块来源提示：本回合已提交 / 上回合残留 / 本回合未投 / 本回合已投
 	if shown.is_empty():
 		enemy_dice_label.text = ""
 	elif _en_committed:
 		enemy_dice_label.text = "敌方所选"
 	elif not _en_rolled and battle.round > 1:
 		enemy_dice_label.text = "敌方上回合"
+	elif not _en_rolled:
+		enemy_dice_label.text = "敌方未投掷"
 	else:
 		enemy_dice_label.text = "敌方骰子"
 	# 信息条只按内容收紧（名字/HP 行 + 被动/状态），骰块移到框外、与名字左对齐。
@@ -660,7 +911,7 @@ func _sync_enemy_row(en: Dictionary, shown: Array) -> void:
 	var head_min: Vector2 = enemy_dice_head.get_combined_minimum_size()
 	var block_w: float = maxf(grid_w, head_min.x)
 	var block_h: float = head_min.y + float(enemy_dice_block.get_theme_constant("separation")) \
-		+ float(rows) * DieView.ENEMY_SIZE.y + float(maxi(0, rows - 1)) * v_sep
+		+ float(rows) * DieView.ENEMY_SIZE.y + float(maxi(0, rows - 1)) * v_sep + total_h
 	enemy_dice_block.visible = n > 0
 	if n > 0:
 		enemy_dice_block.offset_left = enemy_bar.offset_left + INFO_PAD_X
@@ -673,8 +924,11 @@ func _sync_enemy_row(en: Dictionary, shown: Array) -> void:
 # 曜彩骰保留骰名与当前面效果，面效果随其入选才加深。
 func _dice_hint_bbcode(d: Die, fx_hints: Dictionary, lit: Dictionary) -> String:
 	if d.is_yaocai():
-		var fx_arr: Array = _yaocai_face_fx(d)
 		var head := "[color=#cabaff]%s[/color]" % d.yaocai
+		if d.face < 0:
+			# 未投掷的曜彩骰还没有面效果，不能按第 0 面提示
+			return "%s · [color=#7f8696]未投掷[/color]" % head
+		var fx_arr: Array = _yaocai_face_fx(d)
 		if fx_arr.is_empty():
 			return "%s · [color=#7f8696]无效果[/color]" % head
 		var yc_parts: Array = []
@@ -802,6 +1056,9 @@ func _fx_hint_ok(p: Dictionary, fx: Dictionary) -> bool:
 
 # 曜彩骰当前面的效果表（越界面号按第 1 面处理，避免越界）
 func _yaocai_face_fx(d: Die) -> Array:
+	# 未投掷（face<0）的曜彩骰还没有面效果，不能按第 0 面显示误导玩家
+	if d.face < 0:
+		return []
 	var faces: Array = GameData.YAOCAI[d.yaocai].faces
 	return faces[clampi(d.face, 0, faces.size() - 1)].fx
 
@@ -936,6 +1193,8 @@ func _die_head(d: Die) -> String:
 	return d.yaocai if d.is_yaocai() else GameData.SIDES_TEXT.get(d.sides, "%d面" % d.sides)
 
 func _die_text(d: Die) -> String:
+	if d.value <= 0:
+		return "%s\n未投掷" % _die_head(d)
 	return "%s\n%d" % [_die_head(d), d.value]
 
 func _die_less(a: Die, b: Die) -> bool:
@@ -979,6 +1238,10 @@ func _run() -> void:
 		if _lan != null and is_instance_valid(_lan):
 			_lan.close_session()
 			_lan = null
+			if _rematch_btn != null:
+				_rematch_btn.visible = false
+				_rematch_btn.disabled = true
+				_rematch_pending = false
 		var err: int = get_tree().change_scene_to_file("res://scenes/select.tscn")
 		if err == OK:
 			return
@@ -999,6 +1262,13 @@ func _lan_publish(kind: String, extra: Dictionary = {}) -> void:
 		_lan_end_reason = "状态同步失败：%s" % why
 		_lan_force_end = true
 
+# 把权威方 idx 换成当前视图 idx：主机视图不变，客机视图置换后本地恒为 0。
+# 非法值统一返回 -1（无人选骰），大厅/坏包都不能让中心合计误显示。
+func _view_active_idx(active: int) -> int:
+	if active < 0 or active > 1:
+		return -1
+	return active if _lan_host else 1 - active
+
 func _lan_dice_by_ids(idx: int, ids: Array) -> Array:
 	var by_id := {}
 	for d in battle.players[idx].dice:
@@ -1011,39 +1281,125 @@ func _lan_dice_by_ids(idx: int, ids: Array) -> Array:
 		out.append(by_id[id])
 	return out
 
+func _lan_dice_row_for(idx: int) -> Control:
+	return dice_row if idx == 0 else enemy_dice
+
+# 动画随快照一起下发：客机和主机用同一批 die.id、同一 quick 参数播放同一段 3D 演出。
+# 骰值由主机 Battle 决定；客机只按 id 取快照里已经恢复好的 Die，不再自己随机。
+func _lan_anim_meta(kind: String, idx: int, dice: Array, quick: bool = false) -> Dictionary:
+	var ids: Array = []
+	for d in dice:
+		ids.append(int(d.id))
+	return {"anim": kind, "anim_ids": ids, "anim_idx": idx, "anim_quick": quick}
+
+# 主机发布“某玩家本次投骰/曜彩/重投”的快照：统一先隐藏对应骰行，再带 anim meta 发送，
+# 保证客户端不会先闪出新点数；awaiting 区分阶段开始（roll）与阶段内追加动作（yaocai/reroll）。
+# 仅主机调用；客机只发意图，由主机换算并广播。
+func _lan_publish_anim(kind: String, idx: int, phase: String, dice: Array,
+		quick: bool = false, awaiting: bool = true) -> void:
+	var meta := {"active": idx, "phase": phase, "awaiting": awaiting}
+	meta.merge(_lan_anim_meta(kind, idx, dice, quick))
+	_lan_dice_row_for(idx).visible = false
+	# 先隐藏中心合计再发布：refresh 在动画开始前调用，不能先闪一帧旧点数
+	_set_sum_anim_hidden(true)
+	_lan_publish(kind, meta)
+
+# 客机侧动画播放（由 _run_lan_view 串行调用）：同一时刻只允许一段动画，
+# 期间锁输入；曜彩/重投是当前阶段内的追加动作，动画结束且主机 ACK 到达后恢复输入。
+func _lan_play_anim(a: Dictionary) -> bool:
+	var idx := int(a.get("idx", -1))
+	var kind := str(a.get("kind", ""))
+	if idx < 0 or idx > 1:
+		return true
+	var ids: Array = a.get("ids", [])
+	var dice := _lan_dice_by_ids(idx, ids)
+	if dice.is_empty():
+		# 快照里找不到对应骰（理论上不会发生）：恢复骰行并解锁当前阶段，
+		# 不能把客机留在“骰行隐藏 + 无输入”的状态。
+		_lan_dice_row_for(idx).visible = true
+		if idx == 1:
+			enemy_dice_label.visible = enemy_dice_label.text != ""
+		if idx == 0 and (kind == "yaocai" or kind == "reroll") and not _lan_action_pending:
+			_human_active = true
+		_set_sum_anim_hidden(false)
+		refresh()
+		return true
+	_lan_animating = true
+	_human_active = false
+	var ok: bool = await _animate_roll(dice, idx, bool(a.get("quick", false)), true)
+	_lan_animating = false
+	if not is_inside_tree():
+		return false
+	if idx == 0 and (kind == "yaocai" or kind == "reroll"):
+		_human_active = not _lan_action_pending
+	refresh()
+	return ok
+
+# 终局/断线时丢弃尚未播放的动画与实时选骰预览，避免在总结页后面继续弹 UI。
+func _lan_abort_pending_visuals() -> void:
+	_lan_anim_queue.clear()
+	_clear_enemy_preview()
+	_active_idx = -1
+	_set_sum_phase_hidden(true)
+
+# 客机动作里的 die_ids 必须是去重后的 id 列表；重复 id 会让同一颗骰被重复计入选骰合计。
+func _lan_ids_unique(ids: Array) -> bool:
+	var seen := {}
+	for raw_id in ids:
+		var id := int(raw_id)
+		if seen.has(id):
+			return false
+		seen[id] = true
+	return true
+
+func _lan_wait_client_battle_ready() -> bool:
+	if _lan == null or not _lan_host:
+		return true
+	var deadline: int = Time.get_ticks_msec() + 12000
+	while is_inside_tree() and not _lan_force_end and _lan != null and is_instance_valid(_lan) \
+			and not _lan.client_battle_ready:
+		if Time.get_ticks_msec() >= deadline:
+			push_warning("battle_ui: 客机战斗场景就绪超时，继续开局")
+			return true
+		await get_tree().process_frame
+	return is_inside_tree() and not _lan_force_end and _lan != null and is_instance_valid(_lan)
+
 func _run_lan_host() -> void:
 	_lan_publish("start", {"active": -1})
+	# 等客机战斗场景挂好 snapshot_received 再开始第一轮：否则主机先播完的开场动画
+	# 客机收不到（LanSession 只保留最新快照），两端看到的投骰段数会不同。
+	if not await _lan_wait_client_battle_ready():
+		return
 	while battle.winner < 0 and battle.round <= 80 and not _lan_force_end:
-		battle.round_open()
-		_sel.clear()
-		_en_rolled = false
-		_en_committed = false
-		_enemy_sum_shown = false
-		refresh()
+		_open_round_ui()
 		_lan_publish("round_open", {"active": -1})
 		var order := [[battle.attacker, "attack"], [1 - battle.attacker, "defense"]]
+		var def_skipped := false
 		for step in order:
-			if battle.winner >= 0 or _lan_force_end:
+			# 攻方 commit 的瞬伤可能已击倒守方：不再给已阵亡方显示防御回合。
+			# 与 PVE 一致，仍要执行下面的 settle + round_close，保证 round 与战绩口径一致。
+			if battle.winner >= 0:
+				def_skipped = true
 				break
+			if _lan_force_end:
+				break
+			big.text = ""   # 新阶段先清空上一阶段结算大字（与 PVE _round_ui 一致）
 			var ok: bool = await _lan_host_phase(int(step[0]), str(step[1]))
-			if not ok:
+			if not is_inside_tree():
+				return
+			if not ok and battle.winner < 0:
 				break
-		if battle.winner >= 0 or _lan_force_end:
+		if not is_inside_tree():
+			return
+		if _lan_force_end:
 			break
-		var def_idx: int = 1 - battle.attacker
-		var hp_before: int = battle.players[def_idx].hp
-		var s: Dictionary = battle.settle()
-		_lan_publish("settle", {"active": -1})
-		var hp_after: int = battle.players[def_idx].hp
-		var lost: int = maxi(0, hp_before - hp_after)
-		var diff: int = maxi(0, s.atk - s.def)
-		var notes: Array = _settle_notes(false, false, battle.winner >= 0, s, diff)
-		var note := "" if notes.is_empty() else "（%s）" % "、".join(notes)
-		big.text = "攻击值 %d ｜ 防御值 %d\n差值 %d ｜ 主伤害 %d%s\n守方生命 %d → %d（共掉血 %d）" % [
-			s.atk, s.def, diff, s.dmg, note, hp_before, hp_after, lost]
-		refresh()
+		_settle_round_ui(def_skipped)
+		# 结算大字传给客机：客机只渲染快照，不跑 settle，需要 host 的同一份文案。
+		_lan_publish("settle", {"active": -1, "big": big.text})
 		if not await _wait(2.0):
 			return
+		if _lan_force_end:
+			break   # 等待期间断线/超时/结果已到：不再关闭本回合，直接进入终局
 		battle.round_close()
 		_lan_publish("round_close", {"active": -1})
 		refresh()
@@ -1059,14 +1415,25 @@ func _run_lan_host() -> void:
 	refresh()
 
 func _lan_host_phase(idx: int, phase: String) -> bool:
+	# 新阶段开始前先丢弃上一阶段残留的意图。不能放到 _lan_wait_remote() 里：
+	# 主机会先广播“轮到你”的快照，客户端可能立刻回包，若此时再 clear 会把
+	# 合法动作吞掉，客机只能等 60 秒超时。
+	_lan_remote_actions.clear()
+	_lan_cur_phase = phase
+	_active_idx = 0 if idx == _lan_local_idx else 1
+	_clear_enemy_preview()
 	battle.roll_phase(idx)
-	_en_rolled = idx == 1
-	_lan_publish("roll", {"active": idx, "phase": phase, "awaiting": idx == 1})
+	# “敌方是否已投”要看客机本回合是否真的投过，不能按当前阶段 idx 判断：
+	# 客机先手进攻、主机后手防御时，idx=0 也不能把敌方已投出的骰子标成“上回合”。
+	_en_rolled = bool(battle.players[1].rolled)
+	var rolled: Array = battle.players[idx].dice.duplicate()
+	# 先隐藏本阶段骰行再刷新/广播：快照里的新点数不能先闪一帧再被 3D 动画盖住。
+	_lan_publish_anim("roll", idx, phase, rolled, false, idx == 1)
 	refresh()
 	if idx == _lan_local_idx:
 		_phase = phase
 		banner.text = "%s%s" % ["你", "进攻" if phase == "attack" else "防御"]
-		if not await _animate_roll(battle.players[0].dice, 0):
+		if not await _animate_roll(rolled, idx, false, true):
 			return false
 		_lan_human_deadline_ms = Time.get_ticks_msec() + lan_action_timeout_ms
 		await _human_phase(phase)
@@ -1074,19 +1441,32 @@ func _lan_host_phase(idx: int, phase: String) -> bool:
 			if battle.winner >= 0:
 				_lan_publish("ko", {"active": -1})
 			return false
-		_lan_publish("commit", {"active": -1, "phase": phase})
+		# 我方提交后也让客机完整看到 0.9 秒“敌方选骰合计”，再进入下一阶段；
+		# 否则主机会立刻开始下一段投骰，客机的合计会和下一段动画叠在一起。
+		if not await _wait(0.9):
+			return false
+		# commit 的快照已由 _on_confirm() 在本地提交后发布；这里不再重复广播。
 		return true
-	# 客机阶段：主机只等待意图，不调用 AI。
+	# 客机阶段：主机只等待意图，不调用 AI；但客机的投骰动画必须在主机侧同样播放，
+	# 否则两端看到的演出不一致（客机自己看得到，主机只看到静态点数）。
 	_human_active = false
 	_lan_action_pending = false
 	_lan_phase_pending = ""
 	banner.text = "%s%s" % ["客机", "进攻" if phase == "attack" else "防御"]
 	_lan_publish("await", {"active": 1, "phase": phase, "awaiting": true})
 	refresh()
+	if not await _animate_roll(rolled, idx, false, true):
+		return false
+	if not is_inside_tree():
+		return false
+	refresh()
 	return await _lan_wait_remote(idx, phase)
 
+const LAN_ACTION_REJECTED := 0
+const LAN_ACTION_CONTINUED := 1
+const LAN_ACTION_PHASE_DONE := 2
+
 func _lan_wait_remote(idx: int, phase: String) -> bool:
-	_lan_remote_actions.clear()
 	var deadline: int = Time.get_ticks_msec() + lan_action_timeout_ms
 	while is_inside_tree() and battle.winner < 0 and not _lan_force_end:
 		await get_tree().process_frame
@@ -1095,86 +1475,132 @@ func _lan_wait_remote(idx: int, phase: String) -> bool:
 		if not _lan_remote_actions.is_empty():
 			var action: Dictionary = _lan_remote_actions.pop_front()
 			var seq := int(action.get("seq", 0))
-			if seq <= _lan_last_action_seq:
-				continue
-			_lan_last_action_seq = seq
-			if await _lan_apply_remote_action(idx, phase, action):
-				return true
+			if seq > _lan_last_action_seq:
+				_lan_last_action_seq = seq
+				var state: int = await _lan_apply_remote_action(idx, phase, action)
+				if state == LAN_ACTION_PHASE_DONE:
+					return true
+				if state == LAN_ACTION_CONTINUED:
+					# 合法的曜彩/重投也是“有动作”：60 秒无动作计时从这次动作重新开始，
+					# 避免活跃玩家在刚重投后立刻被同一阶段的旧 deadline 判负。
+					deadline = Time.get_ticks_msec() + lan_action_timeout_ms
+					continue
 		if Time.get_ticks_msec() > deadline:
 			_lan_end_reason = "操作超时（客机）"
 			battle.winner = 1 - idx
-			_lan_force_end = true
+			# 先发超时快照再置 force_end：_lan_publish 看到 force_end 会拒绝发送。
 			_lan_publish("timeout", {"active": -1})
+			_lan_force_end = true
 			return false
 	return false
 
-func _lan_apply_remote_action(idx: int, phase: String, action: Dictionary) -> bool:
+func _lan_apply_remote_action(idx: int, phase: String, action: Dictionary) -> int:
 	var kind := str(action.get("type", ""))
 	var seq := int(action.get("seq", 0))
+	# 客机只发意图，但动作可能跨阶段/跨回合迟到。主机以自己当前的 round/phase
+	# 为准；旧包一律拒绝，避免上一回合的曜彩/重投在新阶段被误执行。
+	if str(action.get("phase", "")) != phase or int(action.get("round", -1)) != battle.round:
+		_lan.send_action_ack(seq, false, "阶段已变化，请重新操作")
+		return LAN_ACTION_REJECTED
 	if kind == LanProtocol.ACTION_YAOCAI:
-		if battle.yaocai_usable(idx, phase) and battle.roll_yaocai(idx, phase):
-			_lan_publish("yaocai", {"active": idx, "phase": phase, "awaiting": true})
-			refresh()
-			_lan.send_action_ack(seq, true)
-		else:
-			_lan.send_action_ack(seq, false, "当前阶段不能使用曜彩")
-		return false
+		if battle.yaocai_usable(idx, phase):
+			var before: int = battle.players[idx].dice.size()
+			if battle.roll_yaocai(idx, phase):
+				var new_dice: Array = battle.players[idx].dice.slice(before)
+				_lan_publish_anim("yaocai", idx, phase, new_dice)
+				refresh()
+				if not await _animate_roll(new_dice, idx, false, true):
+					return LAN_ACTION_CONTINUED
+				if not is_inside_tree():
+					return LAN_ACTION_CONTINUED
+				refresh()
+				_lan.send_action_ack(seq, true)
+				return LAN_ACTION_CONTINUED
+		_lan.send_action_ack(seq, false, "当前阶段不能使用曜彩")
+		return LAN_ACTION_REJECTED
 	if kind == LanProtocol.ACTION_REROLL:
 		var raw_ids: Variant = action.get("die_ids", [])
 		if typeof(raw_ids) != TYPE_ARRAY:
 			_lan.send_action_ack(seq, false, "重投数据格式错误")
-			return false
+			return LAN_ACTION_REJECTED
 		var ids: Array = raw_ids
-		var picks := _lan_dice_by_ids(idx, ids)
-		if phase != "attack" or ids.is_empty() or picks.size() != ids.size():
+		if phase != "attack" or ids.is_empty() or not _lan_ids_unique(ids):
 			_lan.send_action_ack(seq, false, "重投目标无效")
-			return false
+			return LAN_ACTION_REJECTED
+		var picks := _lan_dice_by_ids(idx, ids)
 		var actual := battle.do_reroll(idx, picks)
 		if actual.is_empty():
 			var why := "重投被拒绝"
 			if battle.rerolls_left(idx) <= 0:
 				why = "重投次数已用完"
 			_lan.send_action_ack(seq, false, why)
-			return false
-		_lan_publish("reroll", {"active": idx, "phase": phase, "awaiting": true})
+			return LAN_ACTION_REJECTED
+		_lan_publish_anim("reroll", idx, phase, actual, true)
+		refresh()
+		if not await _animate_roll(actual, idx, true, true):
+			return LAN_ACTION_CONTINUED
+		if not is_inside_tree():
+			return LAN_ACTION_CONTINUED
 		refresh()
 		_lan.send_action_ack(seq, true)
-		return false
+		return LAN_ACTION_CONTINUED
 	if kind == LanProtocol.ACTION_COMMIT:
 		var raw_ids: Variant = action.get("die_ids", [])
 		if typeof(raw_ids) != TYPE_ARRAY:
 			_lan.send_action_ack(seq, false, "选骰数据格式错误")
-			return false
+			return LAN_ACTION_REJECTED
 		var ids: Array = raw_ids
 		if ids.is_empty():
 			_lan.send_action_ack(seq, false, "至少选择 1 颗骰")
-			return false
+			return LAN_ACTION_REJECTED
+		if not _lan_ids_unique(ids):
+			_lan.send_action_ack(seq, false, "选骰数据重复")
+			return LAN_ACTION_REJECTED
 		var sel := _lan_dice_by_ids(idx, ids)
 		if sel.size() != ids.size():
 			_lan.send_action_ack(seq, false, "选骰已过期，请重新选择")
-			return false
+			return LAN_ACTION_REJECTED
 		if battle.commit_selection(idx, phase, sel):
 			_en_committed = true
-			_enemy_sum_shown = true
-			_lan_publish("commit", {"active": -1, "phase": phase})
+			_active_idx = -1
+			_clear_enemy_preview()
+			_lan_publish("commit", {"active": -1, "phase": phase, "committer": idx})
 			refresh()
 			_lan.send_action_ack(seq, true)
 			await _wait(0.9)
-			_enemy_sum_shown = false
-			return true
+			return LAN_ACTION_PHASE_DONE
 		_lan.send_action_ack(seq, false, "提交未通过主机校验")
-		return false
+		return LAN_ACTION_REJECTED
 	_lan.send_action_ack(seq, false, "未知动作")
-	return false
+	return LAN_ACTION_REJECTED
 
 func _run_lan_view() -> void:
 	# 客机只渲染主机快照；初始快照可能在场景加载前已经到达 LanSession。
+	# 同一份开局快照只尝试恢复一次：坏快照逐帧重校验会空转，等更新 revision 再试。
 	while is_inside_tree():
-		if battle.players.size() != 2 and not _lan.latest_snapshot.is_empty():
+		if battle.players.size() != 2 and not _lan.latest_snapshot.is_empty() \
+				and _lan.snapshot_revision != _lan_boot_rev:
+			_lan_boot_rev = _lan.snapshot_revision
 			_apply_net_snapshot(_lan.latest_snapshot, _lan.latest_snapshot_meta,
 				_lan.snapshot_revision)
+		# 正常终局先等已排队的 3D 演出播完，再收面板：否则客机会少播最后一段
+		# 投骰/曜彩，主机与客机的视觉不一致。断线/异常仍立即收手。
+		if _lan_result_pending and _lan_anim_queue.is_empty() and not _lan_animating:
+			_lan_result_pending = false
+			_lan_force_end = true
+			_lan_abort_pending_visuals()
+			if battle.players.size() == 2:
+				refresh()
+			break
 		if _lan_force_end:
 			break
+		# 动画必须先于阶段进入处理：客机的“轮到你”和动画可能在同一批快照里，
+		# 先让 3D 投骰演出播完，再开启选骰输入。
+		if not _lan_anim_queue.is_empty():
+			var anim: Dictionary = _lan_anim_queue.pop_front()
+			if not await _lan_play_anim(anim):
+				return
+			continue
 		if _lan_phase_pending != "" and battle.players.size() == 2:
 			var phase := _lan_phase_pending
 			_lan_phase_pending = ""
@@ -1190,13 +1616,65 @@ func _run_lan_view() -> void:
 			_on_lan_session_ended(_lan.last_end_reason, _lan.last_end_winner)
 
 func _on_lan_snapshot(data: Dictionary, revision: int, meta: Dictionary) -> void:
-	if _lan == null or _lan_host:
+	if _lan == null or _lan_host or _lan_force_end:
 		return
 	_apply_net_snapshot(data, meta, revision)
 
-func _apply_net_snapshot(data: Dictionary, meta: Dictionary, revision: int) -> void:
+func _apply_net_snapshot(data: Dictionary, meta: Dictionary, _revision: int) -> void:
 	if not battle.restore_snapshot(data, _lan_view_idx):
+		# 主机快照由 Battle.snapshot() 生成且两端同版本，正常不会失败；若连续坏包，
+		# 静默保持旧状态会让客机长期对不上主机，这里直接收局并给出明确原因。
+		_lan_restore_fails += 1
+		if _lan_restore_fails >= 3 and not _lan_force_end:
+			_lan_restore_fails = 0
+			_lan_end_reason = "状态同步失败（快照无效）"
+			_lan_force_end = true
+			_lan_abort_pending_visuals()
+			push_error("battle_ui: 连续 3 份快照恢复失败，已中止联机对局")
 		return
+	_lan_restore_fails = 0
+	# 客机也要在新回合清空本地高亮，否则对手阶段/新回合仍显示上回合已选骰金框。
+	# 与主机 _run_lan_host() 的 round_open 清空口径一致。
+	var kind := str(meta.get("kind", ""))
+	if kind == "start" or kind == "round_open":
+		_sel.clear()
+		_clear_enemy_preview()
+		_lan_cur_phase = ""
+		_active_idx = -1
+		_reset_sum_hidden()
+		# 客机上回合若已提交，候选行曾被右下所选块替代；新回合 sel 已清空，恢复候选行。
+		dice_row.visible = true
+	# 新阶段/提交/结算的旧实时预览一律作废；提交后的合计改由快照内的 sel 驱动。
+	if kind == "roll" or kind == "await":
+		_clear_enemy_preview()
+		_lan_cur_phase = str(meta.get("phase", ""))
+		# 只显示当前正在选骰的一方的中心合计（客机视图：0=本地，1=主机）
+		_active_idx = _view_active_idx(int(meta.get("active", -1)))
+	elif kind == "commit" or kind == "settle" or kind == "ko" or kind == "round_close" \
+			or kind == "timeout" or kind == "abort":
+		_clear_enemy_preview()
+		_lan_cur_phase = ""
+		_active_idx = -1
+	if kind == "settle" or kind == "ko" or kind == "round_close" \
+			or kind == "timeout" or kind == "abort":
+		_set_sum_phase_hidden(true)
+	# 主机把本次随机结果和动画信息一起放进快照：客机先隐藏对应骰行，再按同一批
+	# die.id 排队播放 3D 动画，避免先闪出新点数再被动画盖住。
+	var anim := str(meta.get("anim", ""))
+	if anim != "":
+		var raw_anim_idx := int(meta.get("anim_idx", -1))
+		var raw_anim_ids: Variant = meta.get("anim_ids", [])
+		if raw_anim_idx >= 0 and raw_anim_idx <= 1 \
+				and typeof(raw_anim_ids) == TYPE_ARRAY and not (raw_anim_ids as Array).is_empty():
+			# 只有确实排入动画时才隐藏中心合计；坏包不能把合计永久藏住
+			_set_sum_anim_hidden(true)
+			var view_anim_idx: int = raw_anim_idx if _lan_host else 1 - raw_anim_idx
+			_lan_dice_row_for(view_anim_idx).visible = false
+			_lan_anim_queue.append({
+				"kind": anim, "idx": view_anim_idx,
+				"ids": (raw_anim_ids as Array).duplicate(),
+				"quick": bool(meta.get("anim_quick", false)),
+			})
 	var first: bool = _lan_first_snapshot
 	if first:
 		_lan_first_snapshot = false
@@ -1204,27 +1682,54 @@ func _apply_net_snapshot(data: Dictionary, meta: Dictionary, revision: int) -> v
 		_refresh_static()
 	else:
 		_hit_seen = mini(_hit_seen, battle.hits.size())
-	_lan_applied_rev = revision
 	# 已发出、尚未收到主机 ACK 的动作不能被快照提前解锁，否则同一阶段可能重复发意图。
 	if _lan_pending_seq == 0:
 		_lan_action_pending = false
 	_en_rolled = battle.players[1].rolled
 	_en_committed = not battle.players[1].sel.is_empty()
 	var active := int(meta.get("active", -1))
-	var view_active: int = active if _lan_host else (1 - active if active >= 0 else -1)
+	var view_active: int = _view_active_idx(active)
+	# active<0 表示没有人在操作（开局/结算/回合关闭/终局/超时）；此时若还残留
+	# 上一份快照排队的“轮到你”，必须丢弃，避免回合已结束后客机重新进入操作阶段。
+	if active < 0:
+		_lan_phase_pending = ""
+	if kind == "start" or kind == "round_open":
+		big.text = ""
+	# 客机不跑主机编排，阶段横幅和结算大字必须由快照 meta 驱动，
+	# 否则客机只看到静态骰行，看不到“你/敌方进攻”和攻防/掉血结果。
+	if (kind == "roll" or kind == "await") and view_active >= 0:
+		var ph := str(meta.get("phase", ""))
+		if ph == "attack" or ph == "defense":
+			banner.text = "%s%s" % ["你" if view_active == 0 else "敌方",
+				"进攻" if ph == "attack" else "防御"]
+	if kind == "settle":
+		var big_txt := str(meta.get("big", ""))
+		if big_txt != "":
+			big.text = big_txt
+	# 提交后的敌方合计由 _en_committed（快照内 players[1].sel）持续显示，
+	# 不再使用 0.9 秒短时弹窗；_enemy_live_ids 只服务对手选骰过程中的实时预览。
+	# “轮到你”只由阶段开始快照触发；曜彩/重投是当前阶段内的追加动作，
+	# 其 awaiting 快照不能再排一次 _human_phase，否则会清空已选骰。
+	var phase_start: bool = kind == "roll" or kind == "await" or kind == ""
 	if bool(meta.get("awaiting", false)) and view_active == 0 and battle.winner < 0 \
-			and not _human_active:
+			and not _human_active and phase_start:
 		_lan_phase_pending = str(meta.get("phase", ""))
 	elif view_active != 0:
 		_human_active = false
 	refresh()
 
 func _on_lan_action(action: Dictionary) -> void:
-	if _lan_host:
-		_lan_remote_actions.append(action)
+	if not _lan_host:
+		return
+	# 正常客机同一时刻最多只有 1 个未 ACK 动作；上限只用于挡住异常/恶意连发，
+	# 避免动作队列无界增长。超出后丢弃，客机侧仍会按 ACK/超时恢复。
+	if _lan_remote_actions.size() >= 64:
+		return
+	_lan_remote_actions.append(action)
 
 func _on_lan_action_ack(seq: int, ok: bool, reason: String) -> void:
-	if _lan == null or _lan_host or seq <= 0 or seq != _lan_pending_seq or _lan_force_end:
+	if _lan == null or _lan_host or seq <= 0 or seq != _lan_pending_seq \
+			or _lan_force_end or _lan_result_pending:
 		return
 	var kind := _lan_pending_kind
 	_lan_pending_seq = 0
@@ -1234,36 +1739,60 @@ func _on_lan_action_ack(seq: int, ok: bool, reason: String) -> void:
 		if kind == LanProtocol.ACTION_COMMIT:
 			_phase_done = true
 			_human_active = false
+			_active_idx = -1
+		elif _lan_animating or not _lan_anim_queue.is_empty():
+			# 动画还没播完（或还没开始）时不提前解锁输入；动画结束时按 ACK 状态恢复。
+			_human_active = false
 		else:
 			_human_active = true
+			# 没有待播动画（异常/动画包缺失）时必须恢复中心合计，不能停在隐藏态
+			_set_sum_anim_hidden(false)
 		refresh()
 		return
 	# 主机拒绝时恢复输入，客机不能因为一次非法/过期意图卡到超时。
 	if kind == LanProtocol.ACTION_COMMIT:
 		_phase_done = false
+		_active_idx = 0
 	_human_active = true
+	_set_sum_anim_hidden(false)
 	refresh()
 	info_label.text = "[center]联机动作被主机拒绝：%s[/center]" % (
 		reason if reason != "" else "请重新选择后确认")
 
 func _on_lan_result(result: Dictionary) -> void:
-	if _lan == null:
+	if _lan == null or _lan_result_seen:
 		return
+	_lan_result_seen = true
+	# 结果已定：不再显示选骰合计（客机还要等排队动画播完才收面板）
+	_set_sum_phase_hidden(true)
 	var raw := int(result.get("winner", -1))
 	if raw == 0 or raw == 1:
 		battle.winner = raw if _lan_host else 1 - raw
 	_lan_end_reason = str(result.get("reason", "对局结束"))
-	_lan_force_end = true
+	if _lan_host:
+		_lan_force_end = true
+		_lan_abort_pending_visuals()
+	else:
+		# 客机先记住结果，等 _run_lan_view 把已排队的最后几段动画播完再收面板。
+		# 同时结束当前人类阶段：结果已到，不再等待任何 ACK/输入。
+		_lan_result_pending = true
+		_phase_done = true
+		_human_active = false
 	if battle.players.size() == 2:
 		refresh()
 
 func _on_lan_session_ended(reason: String, local_winner: int) -> void:
 	if _lan == null:
 		return
-	_lan_end_reason = reason
+	# 结果已经到达后再断线（例如一方点了「返回选卡」）：保留正常结果文案，
+	# 只把重赛入口关掉；不要把“正常结束”覆盖成“主机/客机已断开”。
+	var result_known: bool = _lan.finished and not _lan.latest_result.is_empty()
+	if not result_known:
+		_lan_end_reason = reason
+		if battle.winner < 0 and (local_winner == 0 or local_winner == 1):
+			battle.winner = 0 if local_winner == 0 else 1
 	_lan_force_end = true
-	if battle.winner < 0 and (local_winner == 0 or local_winner == 1):
-		battle.winner = 0 if local_winner == 0 else 1
+	_lan_abort_pending_visuals()
 	if _rematch_btn != null and not _lan.can_rematch():
 		_rematch_btn.visible = false
 		_rematch_btn.disabled = true
@@ -1274,6 +1803,7 @@ func _on_lan_session_ended(reason: String, local_winner: int) -> void:
 func _on_lan_connection_failed(reason: String) -> void:
 	_lan_end_reason = reason
 	_lan_force_end = true
+	_lan_abort_pending_visuals()
 
 func _on_lan_peer_lost(reason: String) -> void:
 	if _rematch_btn != null:
@@ -1283,9 +1813,28 @@ func _on_lan_peer_lost(reason: String) -> void:
 	if _lan != null and not _lan.finished:
 		_lan_end_reason = reason
 		_lan_force_end = true
+		_lan_abort_pending_visuals()
 
 func _on_rematch() -> void:
-	if _lan == null or _rematch_pending or _leaving or not is_inside_tree():
+	if _rematch_pending or _leaving or not is_inside_tree():
+		return
+	if _lan == null:
+		# 单机「再来一局」：沿用当前角色/曜彩重开一局，与联机按钮同文案、
+		# 同位置、同样式，避免结算页两种模式看起来不一样。
+		_rematch_pending = true
+		_rematch_btn.disabled = true
+		_rematch_btn.text = "再来一局"
+		_primary.apply(_rematch_btn, false, true)
+		_leaving = true
+		var err: int = get_tree().change_scene_to_file("res://scenes/battle.tscn")
+		if err != OK:
+			_leaving = false
+			_rematch_pending = false
+			_rematch_btn.disabled = false
+			_primary.apply(_rematch_btn, false)
+			sum_title.text = "重新开局失败（错误码 %d），请再点一次" % err
+		return
+	if _rematch_pending or not _lan.can_rematch():
 		return
 	_rematch_pending = true
 	_rematch_btn.disabled = true
@@ -1314,6 +1863,17 @@ func _on_lan_rematch_go() -> void:
 func _show_summary() -> void:
 	_hide_yc_popup()
 	_close_glossary()
+	_end_die_drag(false)
+	# 终局可能发生在投骰/重投演出中途（如断线/超时）：收起演出层并恢复骰行，
+	# 避免总结页后面还留着一个 3D 投骰视口或半隐藏的骰行。
+	_set_sum_phase_hidden(true)
+	_active_idx = -1
+	roll_view.visible = false
+	# 我方已提交时候选行已被右下所选块替代；收面板时不要重新露出候选行压住所选块。
+	dice_row.visible = not player_dice_block.visible
+	enemy_dice.visible = true
+	_human_active = false
+	_lan_abort_pending_visuals()
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.13, 0.14, 0.17, 1.0)
 	sb.border_color = Color(0.45, 0.48, 0.55)
@@ -1322,11 +1882,14 @@ func _show_summary() -> void:
 	sum_panel.add_theme_stylebox_override("panel", sb)
 	var result_text := "对局中断" if battle.winner < 0 else ("你赢了！" if battle.winner == 0 else "你输了")
 	var title := "对局结束：%s" % result_text
+	# 单机/联机都保留第二行结束原因，标题高度一致；单机正常 KO 显示“正常结束”。
 	if _lan != null and _lan_end_reason != "":
 		title += "\n%s" % _lan_end_reason
+	else:
+		title += "\n正常结束" if battle.winner >= 0 else "\n对局中断"
 	sum_title.text = title
-	# 联机下「返回选卡」会结束本次会话；保留连接继续打请用「再来一局」。
-	sum_btn.text = "返回选卡（结束联机）" if _lan != null else "返回选卡"
+	# 单机/联机共用同一个结算页按钮文案；联机返回选卡仍会结束本次会话。
+	sum_btn.text = "返回选卡"
 	var title_color := Color(0.82, 0.84, 0.90)
 	if battle.winner == 0:
 		title_color = Color(1.0, 0.85, 0.3)
@@ -1335,7 +1898,7 @@ func _show_summary() -> void:
 	sum_title.add_theme_color_override("font_color", title_color)
 	sum_stats.text = (GlossaryPanel.kw_bbcode(_summary_text()))
 	if _rematch_btn != null:
-		_rematch_btn.visible = _lan != null and _lan.can_rematch()
+		_rematch_btn.visible = _lan == null or _lan.can_rematch()
 		_rematch_btn.disabled = false
 		_rematch_btn.text = "再来一局"
 		_rematch_pending = false
@@ -1349,27 +1912,25 @@ func _show_summary() -> void:
 		return
 	_fit_sum_panel()
 
-func _round_ui() -> void:
+func _open_round_ui() -> void:
+	# 单机与联机主机共用的回合开始：开回合、清高亮、刷新骰行。
+	# 这里不预投双方：每人只在自己的阶段投掷并播放演出。预投会让首回合防御方
+	# 在尚未投骰时就提前露出真实结果；未投掷的骰子现在统一显示占位「1」。
 	battle.round_open()
+	_end_die_drag(true)   # 新回合开始不能带着上一回合的拖拽状态/迟到的 pressed
 	_sel.clear()   # 上回合的高亮不带到新回合（human_phase 开始时会再清一次）
-	_en_rolled = false
+	_en_rolled = bool(battle.players[1].rolled)
 	_en_committed = false
-	_enemy_sum_shown = false   # 中心合计只在敌方本回合提交后短暂显示
+	_active_idx = -1
+	_clear_enemy_preview()
+	_lan_cur_phase = ""
+	_reset_sum_hidden()
+	dice_row.visible = true   # 新回合恢复候选行（上回合所选块已随 sel 清空隐藏）
 	refresh()
-	var order := [[battle.attacker, "attack"], [1 - battle.attacker, "defense"]]
-	var def_skipped := false
-	for step in order:
-		# 攻方 commit 阶段的瞬伤可能已击倒守方：不再给已阵亡方显示防御回合
-		if battle.winner >= 0:
-			def_skipped = true
-			break
-		var idx: int = step[0]
-		var phase: String = step[1]
-		banner.text = "%s%s" % ["你" if idx == 0 else "敌方", "进攻" if phase == "attack" else "防御"]
-		big.text = ""
-		await _phase_ui(idx, phase)
-		if not is_inside_tree():
-			return
+
+# 单机与联机主机共用的结算大字：保证两种模式的攻防/主伤害/掉血文案完全一致。
+func _settle_round_ui(def_skipped: bool) -> Dictionary:
+	_set_sum_phase_hidden(true)
 	var def_idx: int = 1 - battle.attacker
 	var hp_before: int = battle.players[def_idx].hp
 	var ended_early: bool = battle.winner >= 0
@@ -1385,6 +1946,25 @@ func _round_ui() -> void:
 	big.text = "攻击值 %d ｜ 防御值 %d\n差值 %d ｜ 主伤害 %d%s\n守方生命 %d → %d（共掉血 %d）" % [
 		s.atk, s.def, diff, s.dmg, note, hp_before, hp_after, lost]
 	refresh()
+	return s
+
+func _round_ui() -> void:
+	_open_round_ui()
+	var order := [[battle.attacker, "attack"], [1 - battle.attacker, "defense"]]
+	var def_skipped := false
+	for step in order:
+		# 攻方 commit 阶段的瞬伤可能已击倒守方：不再给已阵亡方显示防御回合
+		if battle.winner >= 0:
+			def_skipped = true
+			break
+		var idx: int = step[0]
+		var phase: String = step[1]
+		banner.text = "%s%s" % ["你" if idx == 0 else "敌方", "进攻" if phase == "attack" else "防御"]
+		big.text = ""
+		await _phase_ui(idx, phase)
+		if not is_inside_tree():
+			return
+	_settle_round_ui(def_skipped)
 	if not await _wait(2.0):
 		return
 	if not battle.round_close():
@@ -1414,11 +1994,15 @@ func _settle_notes(def_skipped: bool, ended_early: bool, settled_ko: bool, s: Di
 	return notes
 
 func _phase_ui(idx: int, phase: String) -> void:
+	_lan_cur_phase = phase
+	_active_idx = idx
+	_clear_enemy_preview()
 	battle.roll_phase(idx)
 	if idx == 1:
 		_en_rolled = true
 	# 投骰演出期间隐藏对应骰行，避免静态 3D 骰提前露出停骰结果（演出与重投共用 _animate_roll）
 	var row: Control = dice_row if idx == 0 else enemy_dice
+	_set_sum_anim_hidden(true)
 	row.visible = false
 	refresh()
 	if not await _animate_roll(battle.players[idx].dice, idx):
@@ -1429,9 +2013,11 @@ func _phase_ui(idx: int, phase: String) -> void:
 		await _ai_phase(idx, phase)
 
 # 单次投骰/重投演出：只把传入的骰子放进 3D 视口；重投走 quick 短版动画
+# sync=true 仅联机使用：两端按同一批 die.id/点数算出同一段翻滚轨迹。
 # 返回 false 表示节点已离开场景树（调用方应立即收手）；动画超时则强制继续并返回 true
-func _animate_roll(dice: Array, idx: int, quick: bool = false) -> bool:
+func _animate_roll(dice: Array, idx: int, quick: bool = false, sync: bool = false) -> bool:
 	var row: Control = dice_row if idx == 0 else enemy_dice
+	_set_sum_anim_hidden(true)
 	row.visible = false
 	if idx == 1:
 		enemy_dice_label.visible = false   # 骰行隐藏时标题也别悬在空处
@@ -1439,16 +2025,21 @@ func _animate_roll(dice: Array, idx: int, quick: bool = false) -> bool:
 		row.visible = true
 		if idx == 1:
 			enemy_dice_label.visible = enemy_dice_label.text != ""
+		_set_sum_anim_hidden(false)
 		return is_inside_tree()
 	roll_view.visible = true
-	if idx == 0:
-		roller.roll(dice, [], quick)
-	else:
-		roller.roll([], dice, quick)
-	# 看门狗：dice_roll 异常/信号丢失时不能让整个回合永久等待
+	# 先挂 finished 再启动演出：即使 DiceRoll 将来在无骰/异常路径同步 emit，
+	# 也不会错过信号而白等 8 秒看门狗。旧回调若因异常路径残留，先断开防串台。
+	if _roll_cb.is_valid() and roller.finished.is_connected(_roll_cb):
+		roller.finished.disconnect(_roll_cb)
 	_roll_done = false
 	_roll_cb = func() -> void: _roll_done = true
 	roller.finished.connect(_roll_cb, CONNECT_ONE_SHOT)
+	if idx == 0:
+		roller.roll(dice, [], quick, 1.0, sync)
+	else:
+		roller.roll([], dice, quick, 1.0, sync)
+	# 看门狗：dice_roll 异常/信号丢失时不能让整个回合永久等待
 	var elapsed := 0.0
 	while not _roll_done and elapsed < 8.0:
 		if not is_inside_tree():
@@ -1468,6 +2059,7 @@ func _animate_roll(dice: Array, idx: int, quick: bool = false) -> bool:
 	if idx == 1:
 		enemy_dice_label.visible = enemy_dice_label.text != ""
 	_arm_views(_die_views if idx == 0 else _enemy_views)
+	_set_sum_anim_hidden(false)
 	return is_inside_tree()
 
 # 曜彩骰投掷的 3D 演出：普通骰在 _phase_ui 已有演出，曜彩骰此前只在 2D 行直接出现、无动画
@@ -1509,46 +2101,173 @@ func _ai_phase(idx: int, phase: String) -> void:
 		if not battle.commit_selection(idx, phase, []):
 			push_error("battle_ui: AI 空选兜底仍被拒绝（idx=%d phase=%s）" % [idx, phase])
 	_en_committed = true
-	# AI 是一次性提交选骰：提交后在中场短暂展示其选骰合计，再进入结算
-	_enemy_sum_shown = true
+	_active_idx = -1   # AI 已提交：中心改为隐藏，敌合计贴在其骰块下方
+	# AI 是一次性提交选骰：提交后在中场停留 0.9 秒，让玩家看清其合计再进入结算
 	refresh()
 	if not await _wait(0.9):
-		_enemy_sum_shown = false
 		return
-	_enemy_sum_shown = false
 	refresh()
+
+func _lan_local_action_done() -> void:
+	# 主机本地阶段使用曜彩/重投也算一次动作，重置“60 秒无动作”计时。
+	if _lan != null and _lan_host:
+		_lan_human_deadline_ms = Time.get_ticks_msec() + lan_action_timeout_ms
 
 func _human_phase(phase: String) -> void:
 	_phase = phase
+	_lan_cur_phase = phase
+	_active_idx = 0
+	_end_die_drag(true)   # 阶段切换时清掉上一阶段残留的拖拽
 	_sel.clear()
+	_clear_enemy_preview()
+	_reset_sum_hidden()
 	_need = battle.selection_count(0, phase)
 	_phase_done = false
 	_human_active = true
+	_lan_send_preview()   # 清掉上一段留在对手界面的实时合计
 	refresh()
 	# 不直接 await 信号：confirm 失败/节点释放/winner 已定时也要能退出，避免永久软锁
 	while not _phase_done and battle.winner < 0 and is_inside_tree() and not _lan_force_end:
+		# 客机的重投/曜彩要让主机参与结算：动作 ACK 到达前本阶段仍处于等待中，
+		# 但主机发来的 3D 动画必须在这里先播完，否则骰行会一直保持快照里的隐藏状态。
+		# 不能只依赖 _run_lan_view 的队列：它此时正 await 本函数。
+		if _lan != null and not _lan_host and not _lan_animating \
+				and not _lan_anim_queue.is_empty():
+			var anim: Dictionary = _lan_anim_queue.pop_front()
+			var resume_human: bool = _human_active
+			if not await _lan_play_anim(anim):
+				return
+			if not is_inside_tree():
+				return
+			if resume_human and not _lan_action_pending and battle.winner < 0:
+				_human_active = true
+				refresh()
+			continue
 		if _lan != null and _lan_host and _lan_human_deadline_ms > 0 \
 				and Time.get_ticks_msec() > _lan_human_deadline_ms:
 			_lan_end_reason = "操作超时（主机）"
 			battle.winner = 1 - _lan_local_idx
-			_lan_force_end = true
 			_lan_publish("timeout", {"active": -1})
+			_lan_force_end = true
 			break
 		await get_tree().process_frame
 	_human_active = false
+	_active_idx = -1
 	if is_inside_tree():
 		refresh()   # 场景已释放时不得再刷 UI（会创建 Tween/触发延迟渲染）
 
 func _on_die(d: Die) -> void:
 	if not _human_active:
 		return
+	# 拖拽已经处理过起点：本次 release 的 pressed 不能再 toggle 一次。
+	if _drag_active and _drag_moved and d == _drag_start:
+		_end_die_drag(true)
+		return
+	if d == _drag_suppress_die:
+		if Time.get_ticks_msec() <= _drag_suppress_until:
+			return
+		_drag_suppress_die = null
 	if _is_mingding(d):
 		return
 	if _sel.has(d):
 		_sel.erase(d)
 	else:
 		_sel.append(d)
+	_lan_send_preview()
 	refresh()
+
+# 拖拽选骰：按下时只记录起点，滑动到另一颗骰子后才进入拖拽（简单点击仍走原 toggle）。
+# 起点原本未选 → 整段拖拽选择；起点原本已选 → 整段拖拽取消；命定骰不可取消。
+func _on_die_button_down(d: Die) -> void:
+	if not _human_active or d == null or _is_mingding(d):
+		return
+	_end_die_drag(false)   # 上一段异常未收尾/重复按下时先清状态，不继承 suppress
+	_drag_suppress_die = null
+	_drag_active = true
+	_drag_select = not _sel.has(d)
+	_drag_start = d
+	_drag_moved = false
+	_drag_touched.clear()
+	_drag_touched[d] = true
+	set_process(true)
+
+func _on_die_button_up(d: Die) -> void:
+	if _drag_active and d == _drag_start:
+		_end_die_drag(true)
+
+func _end_die_drag(suppress_click: bool = true) -> void:
+	if not _drag_active:
+		return
+	if suppress_click and _drag_moved and _drag_start != null:
+		_drag_suppress_die = _drag_start
+		_drag_suppress_until = Time.get_ticks_msec() + 200
+	_drag_active = false
+	_drag_start = null
+	_drag_moved = false
+	_drag_touched.clear()
+	set_process(false)
+
+func _drag_apply(d: Die) -> bool:
+	if d == null or _is_mingding(d):
+		return false
+	if _drag_select:
+		if _sel.has(d):
+			return false
+		_sel.append(d)
+		return true
+	if not _sel.has(d):
+		return false
+	_sel.erase(d)
+	return true
+
+# 滑过一颗新骰子：首次离开起点时把起点也按同一状态处理，之后每颗只处理一次。
+func _drag_hit(d: Die) -> void:
+	if not _drag_active or not _human_active or d == null:
+		return
+	if d == _drag_start or _drag_touched.has(d):
+		return
+	_drag_touched[d] = true
+	var changed := false
+	if not _drag_moved:
+		_drag_moved = true
+		changed = _drag_apply(_drag_start)
+	if _drag_apply(d):
+		changed = true
+	if changed:
+		_lan_send_preview()
+		refresh()
+
+func _drag_check_at(pos: Vector2) -> void:
+	if not _drag_active:
+		return
+	for d in _die_views:
+		var v: DieView = _die_views[d]
+		if not v.visible or not v.is_interactive():
+			continue
+		if v.get_global_rect().has_point(pos):
+			_drag_hit(d)
+			return
+
+# 拖拽期间用全局 _input 跟踪鼠标（GUI 的 Button/提示会拦截事件，不能只靠 _gui_input）。
+func _input(event: InputEvent) -> void:
+	if not _drag_active:
+		return
+	if not _human_active:
+		_end_die_drag(false)
+		return
+	if event is InputEventMouseMotion:
+		_drag_check_at((event as InputEventMouseMotion).position)
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
+			_end_die_drag(true)
+
+# 松开在窗口外/阶段被外部结束时兜底收尾；只在拖拽期间检查，平时开销可忽略。
+func _process(_delta: float) -> void:
+	if not _drag_active:
+		return
+	if not _human_active or not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_end_die_drag(true)
 
 func _on_kw_meta(meta: Variant) -> void:
 	glossary.open(str(meta))
@@ -1715,29 +2434,41 @@ func _on_yc_use() -> void:
 	if _lan != null and not _lan_host:
 		if _lan_action_pending or not battle.yaocai_usable(0, _phase):
 			return
-		var seq := _lan.send_action({"type": LanProtocol.ACTION_YAOCAI, "phase": _phase})
+		var seq := _lan.send_action({"type": LanProtocol.ACTION_YAOCAI, "phase": _phase,
+			"round": battle.round})
 		if seq <= 0:
 			info_label.text = "[center]联机动作发送失败，请重试[/center]"
 			return
 		_lan_pending_seq = seq
 		_lan_pending_kind = LanProtocol.ACTION_YAOCAI
 		_lan_action_pending = true
+		# 等主机用同一批骰子广播动画；ACK/动画结束前不恢复输入。
+		_human_active = false
+		_set_sum_anim_hidden(true)
+		refresh()
 		return
 	if battle.yaocai_usable(0, _phase):
+		var before: int = battle.players[0].dice.size()
 		if not battle.roll_yaocai(0, _phase):
 			return
+		var new_dice: Array = battle.players[0].dice.slice(before)
+		# 使用曜彩属于有效动作：先重置超时，再播放演出（演出时间不能吃掉余量）。
+		_lan_local_action_done()
 		# 保留已选骰：追加曜彩骰不会改变 _need，旧选择仍是合法选择；
-		# 演出结束后的 refresh 会自动补入命定骰（若掷出命定面）
+		# 演出结束后的 refresh 会自动补入命定骰（若掷出命定面）。
 		_human_active = false   # 演出期间锁定输入，避免动画中点选/确认
+		_set_sum_anim_hidden(true)
+		# 先广播快照再演出，客机才能与主机同时播放同一个曜彩骰动画。
+		if _lan_host:
+			_lan_publish_anim("yaocai", 0, _phase, new_dice)
 		refresh()
-		if not await _animate_yaocai(0):
+		if not await _animate_roll(new_dice, 0, false, _lan != null):
 			return
 		if not is_inside_tree():
 			return
 		_human_active = battle.winner < 0
+		_lan_send_preview()   # 曜彩可能追加命定骰，实时合计要跟着更新
 		refresh()
-		if _lan_host:
-			_lan_publish("yaocai", {"active": 0, "phase": _phase, "awaiting": true})
 
 func _hide_yc_popup() -> void:
 	yc_popup.visible = false
@@ -1758,19 +2489,26 @@ func _on_reroll() -> void:
 		var ids: Array = []
 		for d in _sel:
 			ids.append(int(d.id))
-		var seq := _lan.send_action({"type": LanProtocol.ACTION_REROLL, "phase": _phase, "die_ids": ids})
+		var seq := _lan.send_action({"type": LanProtocol.ACTION_REROLL, "phase": _phase,
+			"round": battle.round, "die_ids": ids})
 		if seq <= 0:
 			info_label.text = "[center]联机动作发送失败，请重试[/center]"
 			return
 		_lan_pending_seq = seq
 		_lan_pending_kind = LanProtocol.ACTION_REROLL
 		_lan_action_pending = true
+		# 等主机广播同一批骰子重投动画；动画/ACK 前不恢复输入。
+		_human_active = false
+		_set_sum_anim_hidden(true)
+		refresh()
 		return
 	var picks: Array = battle.do_reroll(0, _sel.duplicate())
 	if picks.is_empty():
 		return
+	# 重投是有效动作：先重置超时，再播放重投动画。
+	_lan_local_action_done()
 	_human_active = false   # 演出期间锁输入，避免动画中点选/确认
-	_update_sel_sum()       # 投骰期间隐藏中心合计，停稳后再按新点数显示
+	_set_sum_anim_hidden(true)   # 投骰期间隐藏中心合计，停稳后再按新点数显示
 	# 不立即 refresh：先保持旧骰面，等翻滚停稳后再一次性显示新点数（少一次重建、也不剧透）
 	info_label.text = ""
 	dice_tip.text = ""
@@ -1779,14 +2517,16 @@ func _on_reroll() -> void:
 	btn_reroll.disabled = true
 	btn_yc.disabled = true
 	_hide_yc_popup()
-	if not await _animate_roll(picks, 0, true):
+	# 快照要先于动画发出：主机与客机用同一批 die.id、同一 quick=true 播放重投。
+	if _lan_host:
+		_lan_publish_anim("reroll", 0, _phase, picks, true)
+	if not await _animate_roll(picks, 0, true, _lan != null):
 		return
 	if not is_inside_tree():
 		return
 	_human_active = battle.winner < 0
+	_lan_send_preview()   # 重投后若补入命定骰，对手的实时合计同步更新
 	refresh()
-	if _lan_host:
-		_lan_publish("reroll", {"active": 0, "phase": _phase, "awaiting": true})
 
 func _on_confirm() -> void:
 	if not _human_active:
@@ -1802,7 +2542,8 @@ func _on_confirm() -> void:
 		var ids: Array = []
 		for d in _sel:
 			ids.append(int(d.id))
-		var seq := _lan.send_action({"type": LanProtocol.ACTION_COMMIT, "phase": _phase, "die_ids": ids})
+		var seq := _lan.send_action({"type": LanProtocol.ACTION_COMMIT, "phase": _phase,
+			"round": battle.round, "die_ids": ids})
 		if seq <= 0:
 			info_label.text = "[center]联机动作发送失败，请重试[/center]"
 			return
@@ -1812,6 +2553,7 @@ func _on_confirm() -> void:
 		_human_active = false
 		# 等主机 ACK 后再 _phase_done；被拒绝时恢复输入，避免客机软锁。
 		_phase_done = false
+		_lan_send_preview()
 		refresh()
 		return
 	if not battle.commit_selection(0, _phase, _sel.duplicate()):
@@ -1819,9 +2561,11 @@ func _on_confirm() -> void:
 		return
 	_human_active = false   # 立即锁输入：commit 可能有瞬伤，避免同一帧双击二次提交
 	_phase_done = true
+	_active_idx = -1       # 我方已提交：中心合计收起，所选骰块出现在右下
+	_lan_send_preview()     # 对手界面从“实时预览”切到提交合计
 	refresh()
 	if _lan_host:
-		_lan_publish("commit", {"active": -1, "phase": _phase})
+		_lan_publish("commit", {"active": -1, "phase": _phase, "committer": 0})
 
 # 掉血反馈：Battle.damage() 每次扣血都往 battle.hits 记一笔，refresh 时消费新增事件。
 # 主伤害/连击/反击/瞬伤/荆棘/中毒共用同一套闪红+飘字，非主伤害额外标注来源

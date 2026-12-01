@@ -16,6 +16,9 @@ const YAOCAI_TEXT := Color(0.92, 0.88, 1.0)
 # 立方用 BoxMesh，其余用标准正多面体顶点精确生成（外接球半径 = TIER_RADIUS）
 const TIER_RADIUS := {4: 1.20, 6: 1.13, 8: 1.08, 12: 1.05}
 const FONT_SIZE := 96
+const UNROLLED_FACE_TEXT := "1"
+const UNROLLED_FACE_INDEX := 0
+const FACE_TEXT_META := "face_text"
 # 正四面体停姿的水平偏转角：结果面本来就上仰 19.47°，再转开一点露出相邻面，
 # 避免从正面看像一张平面三角形；角度过大则结果面数字会被压得太扁
 const TETRA_YAW_DEG := -12.0
@@ -409,6 +412,8 @@ static func _orient_tetra_labels(faces: Array) -> void:
 static func _label_for(f: Dictionary, txt: Color) -> Label3D:
 	var lab := Label3D.new()
 	lab.text = str(int(f.label))
+	# 未投掷时第 0 面会临时显示占位「1」，投出后必须恢复该面原本的点数
+	lab.set_meta(FACE_TEXT_META, lab.text)
 	lab.font_size = FONT_SIZE
 	# 数字贴合面：按面的内切圆估算字号（1–2 位数字都不得越出骰面）；
 	# 只沿法线外移 0.0015，配合深度测试看起来是印在面上而不是悬浮的牌子
@@ -437,6 +442,31 @@ static func make_die_instance(d: Die, spec: Dictionary) -> MeshInstance3D:
 	for f in spec.faces:
 		mi.add_child(_label_for(f, spec.text))
 	return mi
+
+# 未投掷的骰子（普通骰 value=0、曜彩骰 face<0）统一显示占位「1」：
+# 3D 停姿固定把第 0 面朝向镜头，因此只显示第 0 面的刻字并临时改成 1，
+# 其余面刻字隐藏，避免侧面露出与当前状态无关的点数；投出后恢复全部真实刻字。
+# true=已投出、显示全部真实刻字；false=未投掷、只显示第 0 面占位 1。
+static func face_labels_visible(d: Die) -> bool:
+	return d.value > 0 or (d.is_yaocai() and d.face >= 0)
+
+static func apply_face_label_visibility(mesh: MeshInstance3D, d: Die) -> void:
+	if mesh == null:
+		return
+	var rolled: bool = face_labels_visible(d)
+	for i in range(mesh.get_child_count()):
+		var c: Node = mesh.get_child(i)
+		if not (c is Label3D):
+			continue
+		var lab: Label3D = c as Label3D
+		if rolled:
+			lab.visible = true
+			if lab.has_meta(FACE_TEXT_META):
+				lab.text = str(lab.get_meta(FACE_TEXT_META))
+		else:
+			lab.visible = i == UNROLLED_FACE_INDEX
+			if i == UNROLLED_FACE_INDEX:
+				lab.text = UNROLLED_FACE_TEXT
 
 # ---------- 网格与材质 ----------
 
