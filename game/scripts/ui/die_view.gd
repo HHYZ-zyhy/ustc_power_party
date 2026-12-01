@@ -36,6 +36,7 @@ var _interactive: bool = false
 var _spec_key: String = ""
 var _shown_value: int = -9999
 var _shown_face: int = -9999
+var _labels_rolled: int = -1   # -1=未知，0=未投掷占位，1=真实刻字；避免每次 refresh 重复写 Label3D
 var _button: Button
 var _sub: SubViewportContainer
 var _sv: SubViewport
@@ -139,6 +140,13 @@ func set_die(die: Die) -> void:
 		_arm_render()
 	_shown_value = die.value
 	_shown_face = die.face
+	# 未投掷的骰子（value=0/face<0）统一显示占位「1」：只显示朝向镜头的第 0 面，
+	# 投出后恢复真实刻字；核心 value 仍为 0，tooltip 由 battle_ui 显示“未投掷”。
+	# 只有显示状态确实变化或重建视图时才写 Label3D/文本；refresh() 每帧调用也能保持廉价。
+	var labels_rolled: int = 1 if DieVisuals.face_labels_visible(die) else 0
+	if rebuild or pose_changed or labels_rolled != _labels_rolled:
+		DieVisuals.apply_face_label_visibility(_mesh, die)
+		_labels_rolled = labels_rolled
 
 func _rebuild_visual() -> void:
 	if _pivot != null:

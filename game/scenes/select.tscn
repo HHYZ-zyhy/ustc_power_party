@@ -1,6 +1,73 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene load_steps=9 format=3]
 
 [ext_resource type="Script" path="res://scripts/ui/select_ui.gd" id="1"]
+[ext_resource type="Texture2D" path="res://assets/ui/bg_lab_night.png" id="2"]
+[ext_resource type="Script" path="res://scripts/ui/bgm.gd" id="3"]
+[ext_resource type="AudioStream" path="res://assets/audio/bgm_select.wav" id="4"]
+
+[sub_resource type="StyleBoxFlat" id="SB_chip"]
+bg_color = Color(0.051, 0.075, 0.129, 0.85)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.145, 0.204, 0.333, 1)
+corner_radius_top_left = 8
+corner_radius_top_right = 8
+corner_radius_bottom_right = 8
+corner_radius_bottom_left = 8
+content_margin_left = 16.0
+content_margin_top = 6.0
+content_margin_right = 16.0
+content_margin_bottom = 6.0
+
+[sub_resource type="StyleBoxFlat" id="SB_chip_hover"]
+bg_color = Color(0.082, 0.118, 0.192, 0.95)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.31, 0.89, 1, 0.5)
+corner_radius_top_left = 8
+corner_radius_top_right = 8
+corner_radius_bottom_right = 8
+corner_radius_bottom_left = 8
+content_margin_left = 16.0
+content_margin_top = 6.0
+content_margin_right = 16.0
+content_margin_bottom = 6.0
+
+[sub_resource type="StyleBoxFlat" id="SB_chip_dis"]
+bg_color = Color(0.039, 0.055, 0.094, 0.6)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.102, 0.129, 0.192, 1)
+corner_radius_top_left = 8
+corner_radius_top_right = 8
+corner_radius_bottom_right = 8
+corner_radius_bottom_left = 8
+content_margin_left = 16.0
+content_margin_top = 6.0
+content_margin_right = 16.0
+content_margin_bottom = 6.0
+
+[sub_resource type="StyleBoxFlat" id="SB_panel"]
+bg_color = Color(0.051, 0.078, 0.141, 0.86)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.11, 0.165, 0.267, 1)
+corner_radius_top_left = 14
+corner_radius_top_right = 14
+corner_radius_bottom_right = 14
+corner_radius_bottom_left = 14
+content_margin_left = 20.0
+content_margin_top = 20.0
+content_margin_right = 20.0
+content_margin_bottom = 20.0
 
 [node name="Select" type="Control"]
 anchors_preset = 15
@@ -10,62 +77,246 @@ grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1")
 
-[node name="Center" type="CenterContainer" parent="."]
+[node name="Bg" type="TextureRect" parent="."]
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = 16.0
-offset_top = 16.0
-offset_right = -16.0
-offset_bottom = -16.0
 grow_horizontal = 2
 grow_vertical = 2
+mouse_filter = 2
+texture = ExtResource("2")
+expand_mode = 1
+stretch_mode = 6
 
-[node name="VBox" type="VBoxContainer" parent="Center"]
-custom_minimum_size = Vector2(1280, 0)
-layout_mode = 2
+[node name="BgDim" type="ColorRect" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.027, 0.043, 0.078, 0.66)
 
-[node name="Title" type="Label" parent="Center/VBox"]
-layout_mode = 2
-text = "科大战力党 — 选择角色与曜彩骰"
-horizontal_alignment = 1
+[node name="TopBar" type="Control" parent="."]
+anchor_right = 1.0
+offset_bottom = 89.0
+grow_horizontal = 2
+mouse_filter = 2
 
-[node name="CharTitle" type="Label" parent="Center/VBox"]
-layout_mode = 2
-text = "角色（选 1）"
+[node name="Brand" type="Label" parent="TopBar"]
+offset_left = 44.0
+offset_top = 10.0
+offset_right = 700.0
+offset_bottom = 48.0
+theme_override_colors/font_color = Color(0.93, 0.96, 1, 1)
+theme_override_font_sizes/font_size = 34
+text = "科大战力党"
 
-[node name="CharScroll" type="ScrollContainer" parent="Center/VBox"]
-custom_minimum_size = Vector2(0, 330)
-layout_mode = 2
+[node name="BrandSub" type="Label" parent="TopBar"]
+offset_left = 46.0
+offset_top = 48.0
+offset_right = 500.0
+offset_bottom = 66.0
+theme_override_colors/font_color = Color(0.31, 0.89, 1, 0.55)
+theme_override_font_sizes/font_size = 15
+text = "N I G H T · L A B"
 
-[node name="CharsGrid" type="GridContainer" parent="Center/VBox/CharScroll"]
+[node name="BrandBar" type="ColorRect" parent="TopBar"]
+offset_left = 46.0
+offset_top = 74.0
+offset_right = 150.0
+offset_bottom = 77.0
+mouse_filter = 2
+color = Color(0.31, 0.89, 1, 0.85)
+
+[node name="TopRule" type="ColorRect" parent="TopBar"]
+anchor_right = 1.0
+offset_top = 88.0
+offset_bottom = 89.0
+grow_horizontal = 2
+mouse_filter = 2
+color = Color(0.086, 0.129, 0.227, 1)
+
+[node name="BackBtn" type="Button" parent="TopBar"]
+unique_name_in_owner = true
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -140.0
+offset_top = 27.0
+offset_right = -44.0
+offset_bottom = 65.0
+grow_horizontal = 0
+theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 1)
+theme_override_font_sizes/font_size = 20
+theme_override_styles/normal = SubResource("SB_chip")
+theme_override_styles/hover = SubResource("SB_chip_hover")
+theme_override_styles/pressed = SubResource("SB_chip")
+text = "返回"
+
+[node name="HeadNum" type="Label" parent="."]
+offset_left = 44.0
+offset_top = 102.0
+offset_right = 80.0
+offset_bottom = 138.0
+theme_override_colors/font_color = Color(0.31, 0.89, 1, 1)
+theme_override_font_sizes/font_size = 30
+text = "01"
+
+[node name="HeadTitle" type="Label" parent="."]
+offset_left = 82.0
+offset_top = 102.0
+offset_right = 330.0
+offset_bottom = 138.0
+theme_override_colors/font_color = Color(0.93, 0.96, 1, 1)
+theme_override_font_sizes/font_size = 30
+text = "选择角色"
+
+[node name="HeadHint" type="Label" parent="."]
+offset_left = 340.0
+offset_top = 109.0
+offset_right = 980.0
+offset_bottom = 135.0
+theme_override_colors/font_color = Color(0.44, 0.51, 0.64, 1)
+theme_override_font_sizes/font_size = 17
+text = "选择 1 位学院角色；曜彩骰随角色自动推荐，可手动改选"
+
+[node name="PickCount" type="Label" parent="."]
+unique_name_in_owner = true
+offset_left = 1000.0
+offset_top = 109.0
+offset_right = 1283.0
+offset_bottom = 135.0
+theme_override_colors/font_color = Color(0.56, 0.64, 0.78, 1)
+theme_override_font_sizes/font_size = 18
+text = "共 12 位 · 已选 0"
+horizontal_alignment = 2
+
+[node name="HeadRule" type="ColorRect" parent="."]
+offset_left = 44.0
+offset_top = 150.0
+offset_right = 1283.0
+offset_bottom = 151.0
+mouse_filter = 2
+color = Color(0.086, 0.129, 0.227, 1)
+
+[node name="CharScroll" type="ScrollContainer" parent="."]
+offset_left = 44.0
+offset_top = 165.0
+offset_right = 1283.0
+offset_bottom = 883.0
+horizontal_scroll_mode = 0
+
+[node name="CharsGrid" type="GridContainer" parent="CharScroll"]
 unique_name_in_owner = true
 layout_mode = 2
 columns = 4
+theme_override_constants/h_separation = 17
+theme_override_constants/v_separation = 17
 
-[node name="YcTitle" type="Label" parent="Center/VBox"]
+[node name="RightPanel" type="PanelContainer" parent="."]
+anchor_left = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -606.0
+offset_top = 165.0
+offset_right = -44.0
+offset_bottom = -84.0
+grow_horizontal = 0
+grow_vertical = 2
+theme_override_styles/panel = SubResource("SB_panel")
+
+[node name="PanelBody" type="VBoxContainer" parent="RightPanel"]
 layout_mode = 2
-text = "曜彩骰（选 1 种；选中角色后自动选推荐）"
+theme_override_constants/separation = 10
 
-[node name="YcScroll" type="ScrollContainer" parent="Center/VBox"]
-custom_minimum_size = Vector2(0, 126)
+[node name="YcHead" type="Label" parent="RightPanel/PanelBody"]
 layout_mode = 2
+theme_override_colors/font_color = Color(0.93, 0.96, 1, 1)
+theme_override_font_sizes/font_size = 28
+text = "02 曜彩骰"
 
-[node name="YcsGrid" type="GridContainer" parent="Center/VBox/YcScroll"]
+[node name="YcDesc" type="Label" parent="RightPanel/PanelBody"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.44, 0.51, 0.64, 1)
+theme_override_font_sizes/font_size = 16
+text = "角色决定可用次数 · 点击切换（★ 为推荐）"
+
+[node name="YcScroll" type="ScrollContainer" parent="RightPanel/PanelBody"]
+custom_minimum_size = Vector2(0, 300)
+layout_mode = 2
+horizontal_scroll_mode = 0
+
+[node name="YcsGrid" type="GridContainer" parent="RightPanel/PanelBody/YcScroll"]
 unique_name_in_owner = true
 layout_mode = 2
-columns = 6
+size_flags_horizontal = 3
+columns = 2
+theme_override_constants/h_separation = 10
+theme_override_constants/v_separation = 6
 
-[node name="InfoLabel" type="RichTextLabel" parent="Center/VBox"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 150)
+[node name="InfoTitle" type="Label" parent="RightPanel/PanelBody"]
 layout_mode = 2
+theme_override_colors/font_color = Color(0.44, 0.51, 0.64, 1)
+theme_override_font_sizes/font_size = 18
+text = "出战确认"
+
+[node name="InfoLabel" type="RichTextLabel" parent="RightPanel/PanelBody"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 130)
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_colors/default_color = Color(0.78, 0.84, 0.94, 1)
+theme_override_font_sizes/normal_font_size = 18
 bbcode_enabled = true
-fit_content = true
-theme_override_font_sizes/normal_font_size = 26
+scroll_active = true
 
-[node name="StartBtn" type="Button" parent="Center/VBox"]
+[node name="StartBtn" type="Button" parent="RightPanel/PanelBody"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 56)
+custom_minimum_size = Vector2(0, 74)
 layout_mode = 2
+theme_override_font_sizes/font_size = 32
 text = "开始对局"
+
+[node name="BottomBar" type="Control" parent="."]
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 44.0
+offset_top = -74.0
+offset_right = -44.0
+offset_bottom = -44.0
+grow_horizontal = 2
+grow_vertical = 0
+mouse_filter = 2
+
+[node name="BottomRule" type="ColorRect" parent="BottomBar"]
+anchor_right = 1.0
+offset_bottom = 1.0
+grow_horizontal = 2
+mouse_filter = 2
+color = Color(0.086, 0.129, 0.227, 1)
+
+[node name="Hint" type="Label" parent="BottomBar"]
+offset_top = 8.0
+offset_right = 1100.0
+offset_bottom = 30.0
+theme_override_colors/font_color = Color(0.42, 0.5, 0.63, 1)
+theme_override_font_sizes/font_size = 17
+text = "操作：点选学院卡片 · 点选曜彩骰 · 单机点「开始对局」/ 联机点「准备」"
+
+[node name="Version" type="Label" parent="BottomBar"]
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -420.0
+offset_top = 8.0
+offset_bottom = 30.0
+grow_horizontal = 0
+theme_override_colors/font_color = Color(0.3, 0.36, 0.47, 1)
+theme_override_font_sizes/font_size = 17
+text = "NIGHT-LAB · v1.0"
+horizontal_alignment = 2
+
+[node name="Bgm" type="AudioStreamPlayer" parent="."]
+stream = ExtResource("4")
+volume_db = -9.0
+script = ExtResource("3")

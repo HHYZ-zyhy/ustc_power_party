@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="科大战力党"
-run/main_scene="res://scenes/select.tscn"
+run/main_scene="res://scenes/opening.tscn"
 config/features=PackedStringArray("4.7")
 
 [display]

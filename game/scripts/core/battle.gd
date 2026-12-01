@@ -30,18 +30,12 @@ const SNAPSHOT_VERSION := 1
 func _valid_idx(idx: int) -> bool:
 	return idx >= 0 and idx < players.size()
 
-func _make_player(char_id: String, yc_name: String) -> Dictionary:
+# 玩家初始字段（不含骰子）：快照恢复只重建字段与引用，不应再创建一批会被丢弃的 Die。
+# _make_player 在此之上按 cfg.pool 建骰；restore_snapshot 直接复用本函数。
+func _make_player_base(char_id: String, yc_name: String) -> Dictionary:
 	var cfg: Dictionary = GameData.CHARACTERS[char_id]
-	var dice: Array = []
-	# pool 允许省略 0 颗的骰型（新增角色时常见写法）；与 select_ui._pool_text 一样用 .get 兜底，
-	# 避免缺键时 _make_player 直接裸下标崩溃
-	for sides in Die.CHAIN:
-		for i in range(int(cfg.pool.get(sides, 0))):
-			var d := Die.new()
-			d.sides = sides
-			dice.append(d)
 	return {
-		"char_id": char_id, "cfg": cfg, "hp": cfg.hp, "hp_max": cfg.hp, "dice": dice,
+		"char_id": char_id, "cfg": cfg, "hp": cfg.hp, "hp_max": cfg.hp, "dice": [],
 		"atk_perm": 0, "def_perm": 0, "atk_set": -1,
 		"strength": [], "toughness": 0, "thorns": 0, "poison": 0,
 		"field": false, "counter_round": false, "def_pending": 0, "counter_pending": false,
@@ -51,6 +45,20 @@ func _make_player(char_id: String, yc_name: String) -> Dictionary:
 		"accum": 0, "face_counts": {1: 0, 4: 0},
 		"sel": [], "rerolls": 0, "rolled": false, "hack_pending": false,
 	}
+
+func _make_player(char_id: String, yc_name: String) -> Dictionary:
+	var p := _make_player_base(char_id, yc_name)
+	var cfg: Dictionary = p.cfg
+	var dice: Array = []
+	# pool 允许省略 0 颗的骰型（新增角色时常见写法）；与 select_ui._pool_text 一样用 .get 兜底，
+	# 避免缺键时 _make_player 直接裸下标崩溃
+	for sides in Die.CHAIN:
+		for i in range(int(cfg.pool.get(sides, 0))):
+			var d := Die.new()
+			d.sides = sides
+			dice.append(d)
+	p.dice = dice
+	return p
 
 func setup(char_ids: Array, yc_names: Array, rng_obj: GameRng) -> bool:
 	# 入口校验：非法角色/曜彩/随机源直接拒绝，避免 _make_player 裸下标崩溃
@@ -197,7 +205,8 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 	if src_players.size() != 2 or src_stats.size() != 2:
 		return false
 
-	# 先校验并建立 id -> Die 映射，全部成功后才改当前 Battle，避免坏快照污染现有状态。
+	# 先校验并建立 id -> 骰面规格，全部校验通过后才改现有 Die / players，
+	# 避免坏快照在校验中途污染当前状态（restore_snapshot 必须原子）。
 	var existing := {}
 	if players.size() == 2:
 		for p in players:
@@ -205,75 +214,160 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 				existing[int(d.id)] = d
 			for d in p.sel:
 				existing[int(d.id)] = d
-	var dice_by_id := {}
+	var specs_by_id := {}
 	for row in src_dice:
 		if typeof(row) != TYPE_DICTIONARY:
 			return false
-		var did := int(row.get("id", -1))
-		if did <= 0 or dice_by_id.has(did):
+		var rd: Dictionary = row
+		var did := int(rd.get("id", -1))
+		if did <= 0 or specs_by_id.has(did):
 			return false
-		var sides := int(row.get("sides", 0))
+		var sides := int(rd.get("sides", 0))
 		if not Die.CHAIN.has(sides):
 			return false
-		var yc := str(row.get("yaocai", ""))
+		var yc := str(rd.get("yaocai", ""))
 		if yc != "" and not GameData.YAOCAI.has(yc):
 			return false
-		var face := int(row.get("face", -1))
+		var face := int(rd.get("face", -1))
 		if yc != "":
 			var faces: Array = GameData.YAOCAI[yc].faces
 			if face < -1 or face >= faces.size():
 				return false
 		elif face != -1:
 			return false
-		var value := int(row.get("value", 0))
+		var value := int(rd.get("value", 0))
 		if value < 0 or (yc == "" and value > sides):
 			return false
 		if yc != "" and face >= 0 and value != int(GameData.YAOCAI[yc].faces[face].points):
 			return false
-		var d: Die = existing.get(did, null)
-		if d == null:
-			d = Die.new()
-			Die.reserve_id(did)
-			d.id = did
-		d.sides = sides
-		d.value = value
-		d.yaocai = yc
-		d.face = face
-		dice_by_id[did] = d
+		specs_by_id[did] = {"sides": sides, "value": value, "yaocai": yc, "face": face}
 
-	var new_players: Array = []
+	# 先校验双方玩家行与骰 id 引用；此时仍不创建/修改 Die 或玩家对象。
+	# 快照里的 dice_ids/sel_ids/strength/face_counts、ctx/stats/hits 全部类型正确后
+	# 才进入写入阶段，坏快照不会留下“改了一半”的骰子。
+	var player_src: Array = []
+	var player_chars: Array = []
+	var player_ycs: Array = []
+	var player_dice_ids: Array = []
+	var player_sel_ids: Array = []
+	var dice_owner := {}   # die id -> 所属玩家（同一颗骰不能被双方同时拥有/选中）
 	for view_i in range(2):
 		var src_i: int = view_idx if view_i == 0 else 1 - view_idx
-		var sp: Dictionary = src_players[src_i]
+		var sp_raw: Variant = src_players[src_i]
+		if typeof(sp_raw) != TYPE_DICTIONARY:
+			return false
+		var sp: Dictionary = sp_raw
 		var char_id := str(sp.get("char_id", ""))
 		if not GameData.CHARACTERS.has(char_id):
 			return false
 		var yc_name := str(sp.get("yc_name", ""))
 		if yc_name != "" and not GameData.YAOCAI.has(yc_name):
 			return false
-		var p := _make_player(char_id, yc_name)
-		var fields := ["hp", "hp_max", "atk_perm", "def_perm", "atk_set", "toughness",
-			"thorns", "poison", "def_pending", "yc_uses", "yc_triggered", "accum",
-			"rerolls", "field", "counter_round", "counter_pending", "unyielding_round",
-			"unyielding_used", "leap_perm", "leap_round", "yc_rolled", "rolled", "hack_pending"]
+		var dice_ids: Variant = sp.get("dice_ids", [])
+		var sel_ids: Variant = sp.get("sel_ids", [])
+		if typeof(dice_ids) != TYPE_ARRAY or typeof(sel_ids) != TYPE_ARRAY:
+			return false
+		var seen_dice := {}
+		for raw_id in dice_ids:
+			var did := int(raw_id)
+			if not specs_by_id.has(did) or seen_dice.has(did) or dice_owner.has(did):
+				return false
+			seen_dice[did] = true
+			dice_owner[did] = view_i
+		for raw_id in sel_ids:
+			if not specs_by_id.has(int(raw_id)):
+				return false
+		var strength: Variant = sp.get("strength", [])
+		var face_counts: Variant = sp.get("face_counts", {1: 0, 4: 0})
+		if typeof(strength) != TYPE_ARRAY or typeof(face_counts) != TYPE_DICTIONARY:
+			return false
+		player_src.append(sp)
+		player_chars.append(char_id)
+		player_ycs.append(yc_name)
+		player_dice_ids.append(dice_ids)
+		player_sel_ids.append(sel_ids)
+
+	# 选骰归属要在双方 dice_ids 全部登记后再检查：否则 player0 的 sel 指向 player1 的骰
+	# 会因为 player1 尚未登记而漏过。重复 id 同样拒绝（会造成同一颗骰重复计分）。
+	for view_i in range(2):
+		var seen_sel := {}
+		for raw_id in player_sel_ids[view_i]:
+			var sid := int(raw_id)
+			if seen_sel.has(sid):
+				return false
+			seen_sel[sid] = true
+			if dice_owner.has(sid) and int(dice_owner[sid]) != view_i:
+				return false
+
+	for src_ctx in [data.get("ctx_a", {}), data.get("ctx_d", {})]:
+		if typeof(src_ctx) != TYPE_DICTIONARY:
+			return false
+		var rc: Dictionary = src_ctx
+		var flags: Variant = rc.get("flags", {})
+		var values: Variant = rc.get("values", [])
+		var ctx_ids: Variant = rc.get("sel_ids", [])
+		if typeof(flags) != TYPE_DICTIONARY or typeof(values) != TYPE_ARRAY \
+				or typeof(ctx_ids) != TYPE_ARRAY:
+			return false
+		for raw_id in ctx_ids:
+			if not specs_by_id.has(int(raw_id)):
+				return false
+	if typeof(src_stats[0]) != TYPE_DICTIONARY or typeof(src_stats[1]) != TYPE_DICTIONARY:
+		return false
+	var raw_hits: Variant = data.get("hits", [])
+	var raw_log: Variant = data.get("log", [])
+	if typeof(raw_hits) != TYPE_ARRAY or typeof(raw_log) != TYPE_ARRAY:
+		return false
+	for h in raw_hits:
+		if typeof(h) != TYPE_DICTIONARY:
+			return false
+	var new_winner := int(data.get("winner", -1))
+	var new_attacker := int(data.get("attacker", 0))
+	if new_winner < -1 or new_winner > 1:
+		return false
+	if new_attacker < 0 or new_attacker > 1:
+		return false
+	if view_idx == 1:
+		if new_winner >= 0:
+			new_winner = 1 - new_winner
+		new_attacker = 1 - new_attacker
+
+	# 全部校验通过：此时才复用/创建 Die，并写回玩家骰子引用。
+	var dice_by_id := {}
+	for did in specs_by_id:
+		var spec: Dictionary = specs_by_id[did]
+		var d: Die = existing.get(did, null)
+		if d == null:
+			d = Die.new()
+			Die.reserve_id(int(did))
+			d.id = int(did)
+		d.sides = int(spec.sides)
+		d.value = int(spec.value)
+		d.yaocai = str(spec.yaocai)
+		d.face = int(spec.face)
+		dice_by_id[int(did)] = d
+	# 玩家对象也放在全部校验通过后创建。这里用 _make_player_base 而不是 _make_player：
+	# 快照里的骰子按 id 复用/创建，不能再生成一批立刻被覆盖、且会推进 Die._next_id 的骰子。
+	var new_players: Array = []
+	var fields := ["hp", "hp_max", "atk_perm", "def_perm", "atk_set", "toughness",
+		"thorns", "poison", "def_pending", "yc_uses", "yc_triggered", "accum",
+		"rerolls", "field", "counter_round", "counter_pending", "unyielding_round",
+		"unyielding_used", "leap_perm", "leap_round", "yc_rolled", "rolled", "hack_pending"]
+	for view_i in range(2):
+		var sp: Dictionary = player_src[view_i]
+		var p := _make_player_base(str(player_chars[view_i]), str(player_ycs[view_i]))
 		for f in fields:
 			if sp.has(f):
 				p[f] = sp[f]
 		p.strength = (sp.get("strength", []) as Array).duplicate(true)
 		p.face_counts = (sp.get("face_counts", {1: 0, 4: 0}) as Dictionary).duplicate(true)
 		var dice_arr: Array = []
-		for raw_id in sp.get("dice_ids", []):
-			var did := int(raw_id)
-			if not dice_by_id.has(did):
-				return false
-			dice_arr.append(dice_by_id[did])
+		for raw_id in player_dice_ids[view_i]:
+			dice_arr.append(dice_by_id[int(raw_id)])
 		p.dice = dice_arr
 		var sel_arr: Array = []
-		for raw_id in sp.get("sel_ids", []):
-			var did := int(raw_id)
-			if not dice_by_id.has(did):
-				return false
-			sel_arr.append(dice_by_id[did])
+		for raw_id in player_sel_ids[view_i]:
+			sel_arr.append(dice_by_id[int(raw_id)])
 		p.sel = sel_arr
 		new_players.append(p)
 
@@ -295,14 +389,6 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 	for line in data.get("log", []):
 		var s := str(line)
 		new_log.append(_swap_log_view(s) if view_idx == 1 else s)
-	var new_winner := int(data.get("winner", -1))
-	var new_attacker := int(data.get("attacker", 0))
-	if view_idx == 1:
-		if new_winner == 0 or new_winner == 1:
-			new_winner = 1 - new_winner
-		new_attacker = 1 - new_attacker
-	if new_attacker < 0 or new_attacker > 1:
-		return false
 
 	players = new_players
 	stats = new_stats
