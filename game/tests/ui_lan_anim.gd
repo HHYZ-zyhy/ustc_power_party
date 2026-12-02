@@ -146,6 +146,31 @@ func _init() -> void:
 		result_frames += 1
 	assert(ui._lan_force_end)
 	assert(ui._lan_anim_queue.is_empty())
+	# 客机视图的 HP 事件目标置换：主机命中 player1（客机本地）后，客机必须在本地
+	# 血条上方显示红字；主机治疗 player0（客机敌方）后，在敌方血条上方显示蓝字。
+	b.players[0].hp = 10
+	b.players[1].hp = 20
+	assert(b.damage(b.players[1], 4, 1, 0, "main") == 4)
+	assert(b.heal(b.players[0], 3) == 3)
+	var child_before: int = ui.get_child_count()
+	ui._apply_net_snapshot(b.snapshot(), {"kind": "settle", "active": -1}, 99)
+	var lan_dmg: Label = null
+	var lan_heal: Label = null
+	for i in range(child_before, ui.get_child_count()):
+		var node: Node = ui.get_child(i)
+		if node is Label:
+			var txt: String = (node as Label).text
+			if txt == "-4":
+				lan_dmg = node as Label
+			elif txt == "+3":
+				lan_heal = node as Label
+	assert(lan_dmg != null and lan_heal != null)
+	assert(lan_dmg.get_theme_color("font_color").g < 0.5)
+	assert(lan_heal.get_theme_color("font_color").b > 0.8)
+	assert(lan_dmg.global_position.y + lan_dmg.size.y <= ui.player_hp_bar.global_position.y)
+	assert(lan_heal.global_position.y + lan_heal.size.y <= ui.enemy_hp_bar.global_position.y)
+	assert(ui.player_hp.text.begins_with("HP 16/"))
+	assert(ui.enemy_hp.text.begins_with("HP 13/"))
 	print("UI LAN ANIM OK frames=%d" % frames)
 	ui.queue_free()
 	s.close_session()

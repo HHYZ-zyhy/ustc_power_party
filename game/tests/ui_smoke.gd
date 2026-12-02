@@ -20,11 +20,56 @@ func _init() -> void:
 	assert(not s1._lan_mode)
 	assert(not s1._lan_btn.visible)
 	assert(not s1._net_bar.visible)
+	assert(s1.gauntlet_btn.visible)
+	assert(s1.gauntlet_btn.disabled)
+	assert(s1.gauntlet_btn.text == "单挑中科大")
+	assert(s1.gauntlet_hint.visible)
+	assert(s1.gauntlet_hint.text.contains("高难挑战"))
 	assert(s1.start_btn.text == "开始对局")
+	# 全部角色卡统一使用完整属性名；少年班 atk=0（自由选骰）按满格展示。
+	var stat_names := ["生命值", "攻击等级", "防御等级"]
+	for card_id in s1._char_btns:
+		var card: Button = s1._char_btns[card_id]
+		var stats_box: VBoxContainer = card.get_node_or_null("Stats")
+		assert(stats_box != null)
+		var captions: Array = []
+		for row in stats_box.get_children():
+			if row.has_meta("stat_caption"):
+				captions.append(str(row.get_meta("stat_caption")))
+		assert(captions == stat_names)
+		# 长院系名必须收在名称区内，且「已选」角标放在名称下方，不能互相压住。
+		var name_lab: Label = null
+		for child in card.get_children():
+			if child is Label:
+				name_lab = child
+				break
+		assert(name_lab != null)
+		var sel_tag: Control = card.get_meta("sel_tag", null)
+		assert(sel_tag != null)
+		assert(sel_tag.get_global_rect().end.y <= card.get_global_rect().end.y + 0.5)
+		assert(sel_tag.get_global_rect().position.y >= name_lab.get_global_rect().end.y)
+		var last_stat: Control = stats_box.get_child(stats_box.get_child_count() - 1)
+		assert(sel_tag.get_global_rect().position.y >= last_stat.get_global_rect().end.y - 0.5)
+		var name_font: Font = name_lab.get_theme_font("font")
+		var name_fs: int = name_lab.get_theme_font_size("font_size")
+		var name_w: float = name_font.get_string_size(name_lab.text,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, name_fs).x
+		assert(name_w <= 184.0)
+	var youth_stats: VBoxContainer = s1._char_btns["shaonianban"].get_node("Stats")
+	var youth_atk_frac := -1.0
+	for row in youth_stats.get_children():
+		if str(row.get_meta("stat_caption", "")) == "攻击等级":
+			for cell in row.get_children():
+				for child in cell.get_children():
+					if child.has_meta("stat_frac"):
+						youth_atk_frac = float(child.get_meta("stat_frac"))
+	assert(is_equal_approx(youth_atk_frac, 1.0))
 	assert((s1.get_node("%BackBtn") as Button).text == "返回")
-	# 11 个曜彩（6 行）必须全部落在 300px 滚动区内，不能把最后一枚藏到滚动条下
+	# 11 个曜彩（3 列 4 行）必须全部落在 210px 滚动区内，不能把最后一枚藏到滚动条下
 	var yc_scroll: ScrollContainer = s1.ycs_grid.get_parent()
 	assert(s1._yc_btns.size() == GameData.YAOCAI.size())
+	assert(s1.ycs_grid.columns == 3)
+	assert(int(yc_scroll.custom_minimum_size.y) == 210)
 	assert(s1.ycs_grid.get_combined_minimum_size().y <= yc_scroll.size.y + 0.5)
 	# 联机浮层 Esc 关闭（与起始页一致）；不建立会话，避免影响后续单机断言
 	s1._open_lan_panel()
@@ -54,6 +99,24 @@ func _init() -> void:
 	s1._on_char("physics")
 	assert(s1._sel_yc == "网络渗透")
 	assert(not s1.start_btn.disabled)
+	assert(not s1.gauntlet_btn.disabled)
+	# 样式按状态缓存后，切换选中仍必须重套：「已选」角标只出现在当前角色卡上
+	var physics_tag: Control = s1._char_btns["physics"].get_meta("sel_tag")
+	assert(physics_tag.visible)
+	for card_id in s1._char_btns:
+		if card_id != "physics":
+			assert(not (s1._char_btns[card_id].get_meta("sel_tag") as Control).visible)
+	# 右栏不再显示「出战确认」标题；「已选」单独一行，角色名/曜彩名用纯白。
+	assert(s1.get_node_or_null("%InfoTitle") == null)
+	var info_text: String = s1.info_label.get_parsed_text()
+	assert(not info_text.contains("出战确认"))
+	var info_lines: PackedStringArray = info_text.split("\n")
+	assert(info_lines.size() >= 2)
+	assert(info_lines[0] == "已选")
+	assert(info_lines[1] == "物理学院")
+	assert(s1.info_label.text.contains("[color=#FFFFFF][b]物理学院[/b][/color]"))
+	assert(s1.info_label.text.contains("[color=#FFFFFF]★网络渗透[/color]"))
+	assert(s1.info_label.text.contains("[color=#FFFFFF]网络渗透[/color][color=#7C879B]（2 次/局）[/color]"))
 	var reco: String = GameData.CHARACTERS[s1._sel_char].yc_reco
 	assert(reco != "" and s1._yc_btns[reco].text.begins_with("★"))
 	assert(s1.info_label.text.contains("推荐曜彩骰"))
@@ -61,11 +124,31 @@ func _init() -> void:
 	s1._on_yc("东风导弹")
 	s1._on_char("physics")
 	assert(s1._sel_yc == "东风导弹")
+	# 曜彩选中态随改选切换：样式缓存不能留下上一个选中项的琥珀描边
+	var dice_sel_sb := s1._yc_btns["东风导弹"].get_theme_stylebox("normal") as StyleBoxFlat
+	var dice_old_sb := s1._yc_btns["网络渗透"].get_theme_stylebox("normal") as StyleBoxFlat
+	assert(dice_sel_sb.border_color == s1.AMBER)
+	assert(dice_old_sb.border_color != s1.AMBER)
 	# 化学无曜彩：清空曜彩但仍可开始
 	s1._on_char("chem")
 	assert(s1._sel_yc == "")
 	assert(s1.info_label.text.contains("本院系无曜彩骰"))
 	assert(not s1.start_btn.disabled)
+	assert(not physics_tag.visible)
+	assert((s1._char_btns["chem"].get_meta("sel_tag") as Control).visible)
+	# 生命科学被动原文含「50%」：BBCode 上色后百分号必须原样保留。
+	s1._on_char("life")
+	assert(s1._sel_yc == "实验防护")
+	assert(s1.info_label.text.contains("50%"))
+	assert(s1.info_label.text.contains("不屈"))
+	# 切场景期间忽略角色/曜彩点击，避免开局瞬间再改选。
+	s1._starting = true
+	var locked_char: String = s1._sel_char
+	s1._on_char("physics")
+	s1._on_yc("网络渗透")
+	assert(s1._sel_char == locked_char)
+	assert(s1._sel_yc == "实验防护")
+	s1._starting = false
 	# 上一局返回：保留上次角色与手动改选的曜彩（不强制回到推荐）
 	GameStateData.char_id = "math"
 	GameStateData.yc_name = "网络渗透"
@@ -297,6 +380,9 @@ func _init() -> void:
 		assert(dv.get_hint_label().custom_minimum_size.y == DieView.HINT_HEIGHT)
 	assert(s2.dice_tip.text.contains("点击骰子"))
 	assert(s2.btn_confirm.disabled)   # 未选够，确认按钮置灰
+	# 样式/提示颜色按状态缓存后，仍必须随就绪态切换（不能停留在上一次的颜色）
+	assert((s2.btn_confirm.get_theme_stylebox("normal") as StyleBoxFlat).border_color != ButtonStyles.GOLD)
+	assert(s2.dice_tip.get_theme_color("font_color") == s2.DICE_TIP_IDLE)
 	var first_view: DieView = s2.dice_row.get_child(0)
 	var first_die: Die = first_view.get_die()
 	var first_id: int = first_view.get_instance_id()
@@ -304,6 +390,11 @@ func _init() -> void:
 	assert(first_view._mesh.material_override.cull_mode == BaseMaterial3D.CULL_BACK)
 	assert(first_view._sel_shell.material_override.cull_mode == BaseMaterial3D.CULL_FRONT)
 	assert(first_view._sel_shell.material_override.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED)
+	# 视觉精修：氛围层不挡输入且无头跳过；骰子菲涅尔边缘光开启
+	var atmo: Control = s2.get_node("Atmosphere")
+	assert(atmo.mouse_filter == Control.MOUSE_FILTER_IGNORE)
+	assert(not atmo.visible)
+	assert(first_view._mesh.material_override.rim_enabled)
 	assert(first_view.is_interactive())
 	first_view.activate()
 	assert(s2._sel.has(first_die))
@@ -339,6 +430,8 @@ func _init() -> void:
 		s2._sel.append(my_dice[i])
 	s2.refresh()
 	assert(s2._sel.size() == s2._need and not s2.btn_confirm.disabled)
+	assert((s2.btn_confirm.get_theme_stylebox("normal") as StyleBoxFlat).border_color == ButtonStyles.GOLD)
+	assert(s2.dice_tip.get_theme_color("font_color") == s2.DICE_TIP_READY)
 	assert(s2.dice_tip.text.contains("需选 %d 颗" % s2._need))
 	for c in s2.dice_row.get_children():
 		var dv2: DieView = c
@@ -447,6 +540,8 @@ func _init() -> void:
 	assert(s2.enemy_dice_total.visible and s2.enemy_dice_total.text.begins_with("总计"))
 	assert(s2.enemy_dice_total.get_parent() == s2.enemy_dice_block)
 	assert(s2.enemy_dice_total.get_index() > s2.enemy_dice.get_index())
+	assert(s2.enemy_dice_total.get_theme_font_size("font_size") >= 28)
+	assert(s2.enemy_dice_total.custom_minimum_size.y >= 30)
 	assert(not s2.player_dice_block.visible)   # 我方尚未提交：右下不显示
 	# 单个中心圆环仍在页面中心附近、在骰行提示之上，不压候选骰区
 	assert(absf((s2.sel_sum.offset_top + s2.sel_sum.offset_bottom) * 0.5) <= 120.0)
@@ -710,6 +805,16 @@ func _init() -> void:
 	root.remove_child(s4)
 	s4.free()
 	# 回归（2026-11-28）：使用曜彩后保留已选骰；战绩页打开时强制关闭效果显示
+	# 先等真实对局协程停在人类输入阶段：否则 _on_yc_use 演出期间实时协程进入
+	# _human_phase 会清空 _sel，旧断言会随帧序偶发失败（2026-12-02 复查实测）。
+	# 提高 time_scale 只为让真实对局的投骰演出尽快结束，不改变任何状态口径。
+	Engine.time_scale = 10.0
+	var park_guard := 0
+	while not s2._human_active and park_guard < 6000:
+		await process_frame
+		park_guard += 1
+	Engine.time_scale = 1.0
+	assert(s2._human_active)
 	s2._phase = "attack"
 	s2._human_active = true
 	s2._need = s2.battle.selection_count(0, "attack")
@@ -726,6 +831,30 @@ func _init() -> void:
 	Engine.time_scale = 1.0
 	assert(s2.battle.players[0].yc_rolled)
 	assert(s2._sel.has(keep_die))
+	# 血条上方伤害/回血飘字：主伤害和各效果共用 hits；heal() 写 heals，显示 +N 蓝字
+	var child_before: int = s2.get_child_count()
+	s2.battle.damage(s2.battle.players[1], 5, 1, 0, "combo")
+	s2.battle.damage(s2.battle.players[0], 4, 0, 1, "main")
+	s2.battle.heal(s2.battle.players[0], 2)
+	s2.refresh()
+	var dmg_float: Label = null
+	var heal_float: Label = null
+	for i in range(child_before, s2.get_child_count()):
+		var node: Node = s2.get_child(i)
+		if node is Label:
+			var txt: String = (node as Label).text
+			if txt.begins_with("-5"):
+				dmg_float = node as Label
+			elif txt == "+2":
+				heal_float = node as Label
+	assert(dmg_float != null and heal_float != null)
+	assert(dmg_float.get_theme_color("font_color").g < 0.5)
+	assert(heal_float.get_theme_color("font_color").b > 0.8)
+	assert(dmg_float.get_theme_font_size("font_size") >= 30)
+	assert(heal_float.get_theme_font_size("font_size") >= 50)
+	assert(s2.HP_FLOAT_LIFE >= 1.2)
+	assert(dmg_float.global_position.y + dmg_float.size.y <= s2.enemy_hp_bar.global_position.y)
+	assert(heal_float.global_position.y + heal_float.size.y <= s2.player_hp_bar.global_position.y)
 	s2.glossary.open("命定")
 	for i in range(8):
 		await process_frame

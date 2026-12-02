@@ -1,11 +1,22 @@
 # 科大战力党 — 上下文交接文档（CONTEXT.md）
 
 > 用途：切换模型 / 软件 / 设备时的唯一接手入口。读完本文件 + `DESIGN.md` 即可继续工作。
-> **最后更新：2026-12-01（选骰展示 + 拖拽多选 + 未投掷骰占位 1 + 效率/信号收口；七图截图；无规则/数值改动）**
+> **最后更新：2026-12-02（验收复查：DiceRoll 节点释放协程修复 + 投骰看门狗真实时间 + 快照嵌套字段校验 + ui_smoke 竞态修复；样式/主题覆盖提效 + 快照标量校验 + 联机收尾 + 选卡右栏「已选」单列/纯白名字 + 长院系名/角标修复 + 状态加固 + 属性名/少年班攻击条 + 美术可读性精修；七图截图；无规则/数值改动）**
 >
 > 2026-11-27 复查轮（无规则/数值改动）：修复受伤被动瞬伤漏记战绩、骇入跨回合残留、投骰计时器生命周期三处问题；统一效果名映射 `FX_NAMES`、主伤害/连击公式 `_damage_after_defense()`、选骰确认 `_selection_ready()`、敌方已选过滤 `_enemy_selected()`，复用 `_face_basis()` 并删除死函数 `display_label_basis()`；keywords 增至 1207。同日收尾把曜彩可用性判定收敛为 `yaocai_reason()` 单一来源、面号上限改取曜彩面表长度；选中骰高光用 `DieVisuals.selected_material_for()` 材质变体（未选中骰不受影响）；骰下提示取消面数标注、只列可能效果（浅色=可能，金色=确定会生效：对子选中即金、全偶数/全相同/全为某值须选满才金；网安/工程不标注，地球只标全 6 的力量×100%+治愈），`_active_fx()` 供预期效果行、`_die_lit_fx()` 逐骰判定归属。提示逻辑去重：`_sel_ready()`（就绪判断唯一实现）、`_hint_passives()`（提示被动三重过滤唯一）、`_yaocai_face_fx()`（曜彩面效果取表唯一）、`_fx_hint_ok()`（不屈一次性过滤）；开局黑块修复：敌方信息条首帧先判布局（`enemy_passive.size.x >= INFO_LAYOUT_MIN_W`）才按内容收紧，否则用 `ENEMY_BAR_EMPTY_MIN`（同 `_show_summary` 的 `fit_content` 首帧坑）。第四轮复查：判据常量化、`_fx_ctx()` 注释更新、`ui_smoke` 假玩家断言块恢复真实状态，验证链全绿、无新增 bug；第五轮冗余合并：金色常量收敛到 `GlossaryPanel.GOLD`（`kw_bbcode` 默认色与 `HINT_FX_LIT` 共用）、`ui_smoke._fake_player()`、`shot._fast_forward()`；同日经用户批准，效果显示滚动改用官方 `ScrollContainer.ensure_control_visible()`（去掉手写 `scroll_vertical`，末行贴底完整显示，`ui_smoke` 断言末行完全可见）；第六轮复查：修状态栏力量标注只看第一层（永久力量+临时力量混合漏标），`_sync_dice_row` 预计算 `_hint_passives` 复用、`set_selected` 去掉重复 `arm_render`，无规则/数值改动；第七轮独立审计：修使用曜彩清空已选骰、效果显示盖住战绩页两个交互问题，补回「力量」定义末句，并对 pool 缺键/命定截断/round_le 阶段/sum_ge 加成做数据健壮性处理（当前数据无行为变化）。此前同日的骰顶裁切修复/八面骰配色、静姿倾角与中心选骰合计见 §5.3/§7。
 >
 > **最近节点**
+> - 2026-12-02 验收复查（稳定性修复，无规则/数值改动）：复核近期视觉/性能/联机改动，修 3 处真实问题 + 1 处测试竞态。①`dice_roll.roll()` 的等待由 `await` 改成本节点 `_process` 计时，起始页投骰中切场景释放节点时不再报 `Resumed function 'roll()' after await, but class instance is gone`；②`battle_ui._animate_roll()` 看门狗改用 `Time.get_ticks_msec()` 真实 8 秒，`ui_stress` 的 `time_scale=60` 下单帧 delta>8 不再误判正常演出超时；③`Battle.restore_snapshot()` 整型字段严格 `TYPE_INT`（拒绝 hp=30.5），并补 `strength` 项、`face_counts`、`stats.fx` 嵌套类型校验，坏快照不会在 `strength_total`/`_summary_text` 裸访问崩溃；④`ui_smoke` 使用曜彩保留选骰回归先等真实 PVE 协程停在人类输入阶段，消除帧序偶发失败（连续 8 次全绿）。验证：keywords 1207；sim 12 行；ui_play；ui_smoke；ui_start；GAUNTLET OK；lan_state 122；ui_lan_anim；soak 2000 局 0 失败（68948 项）；fuzz valid 20000 步 0 失败（482345 项）、invalid 3000 步 0 失败（3008 项）；ui_stress 142 项 0 失败 0 泄漏 0 tween、无投骰超时警告；shot 七图目检；双进程真实 ENet 一局 host winner=0 / client winner=1（round 10、比分 1/0 镜像）。探针与 `.uid` 已删。
+> - 2026-12-02 欢迎页 Night-Lab 统一 + 开场回退原片轻度调色（纯视觉）：欢迎页删自绘霓虹竞技场，改 Bg+BgDim+Atmosphere、钢质骰盘/青钢环/玻璃面板、白标题+青副标题、琥珀/青模式卡+小方片徽章、版本标签；开场生成动画被用户否决，回退 `assets/intro/` 原片并挂轻度调色 shader（降霓虹饱和/提对比/压高光）；intro_real/ 与源视频暂保留未引用。ui_start/ui_smoke + 开窗目检通过；待用户开窗验收。
+> - 2026-12-02 视觉方向 A 落地（纯视觉，无规则/数值改动）：用户经三张同布局概念图选定 Night-Lab 氛围精修。新增 `battle_atmosphere.gd`（战斗/选卡共用程序化氛围层，blend_add 天幕/光斑/尘粒 + 暗角呼吸，位于 BgDim 之上）；`ambient_bg` 分级+景深 shader；BgDim 0.56/0.66→0.46/0.56；信息条/战绩面板半透+亮边+软阴影玻璃感；骰子菲涅尔边缘光；选卡底图 28s 呼吸推拉（投骰落地 2D 冲击环曾加入，按用户同日反馈删除）。ui_smoke 增断言；全链 + ui_stress 0 泄漏 0 tween + shot 七图目检通过；待用户开窗验收。概念图仅保留 A（vibe_images/），B/C 已删。
+> - 2026-12-02 第八轮复查（提效 + 稳定性，无规则/数值改动）：实测战斗页 `refresh()` 1903µs/次，热点是 `ButtonStyles.apply_primary` 每次重复套 9 个主题覆盖（826µs）与 `_update_dice_tip`/`_refresh_preview` 的颜色覆盖；改为按「按钮+状态」缓存后 refresh 203µs（约 9×）。选卡页四个样式函数每次新建 StyleBox 并重套覆盖（`_refresh_yc` 14898µs、角色切换 37164µs），改为样式集按状态键缓存 + 状态未变跳过：`_refresh_yc` 91µs、角色切换 5992µs。效果显示 `_select()` 只重套高亮变化的行（1377→152µs）。`dice_roll` 翻滚 tween 改绑骰子节点，旧骰释放即 kill。`Battle.restore_snapshot()` 补玩家行标量字段类型校验（`SNAPSHOT_INT_FIELDS/BOOL_FIELDS`，写入复用同表），`lan_state` 108→114。`LanSession._rpc_hello` 补 `_ended/game_active/finished` 门槛；`_reset_for_game`/`_prepare_rematch_lobby` 重复清空收敛为 `_reset_round_state()`。`opening._auto_advance()` await 后补 `is_inside_tree()`；`ambient_bg` 缺帧先判 exists 不再每帧重试。核实不采纳：viewport `size_changed` lambda 由引擎在实例释放时自动断开（探针 81→0）；快照 150 局最大 6436B@21 回合，余量充足不改增量协议。`ui_smoke` 新增样式状态切换断言。验证：keywords 1207、sim 12 行、ui_play winner=1 round=5、ui_smoke、ui_start rolls=2、GAUNTLET OK、lan_state 114、ui_lan_anim、soak 68796 项、fuzz 483349/3008、ui_stress 142 项 0 泄漏 0 tween、shot 七图；双进程两局含再来一局镜像（round 11/7、rev 84/52、比分 [2,0]），探针已删。
+> - 2026-12-02 选卡右栏信息收口（纯 UI，无规则/数值改动）：删除 `InfoTitle`「出战确认」标题节点；`InfoLabel` 首行「已选」独立，下一行显示纯白加粗角色名；「推荐曜彩骰」与「曜彩骰」两行只把曜彩名设为纯白，标签保持弱色；无曜彩角色只保留「推荐曜彩骰：无（本院系无曜彩骰）」，不再重复「曜彩骰：无」。`ui_smoke` 断言无 `InfoTitle`/「出战确认」、解析文本前两行为「已选」「物理学院」、角色名与推荐/当前曜彩名均带 `[color=#FFFFFF]`；`shot` 刷新目检。
+> - 2026-12-02 选卡长院系名/角标修复 + 状态加固（纯 UI，无规则/数值改动）：`_make_char_card()` 对超过 8 字的院系名使用 16px 单行显示（`AUTOWRAP_OFF` + `clip_text`，名称区 184×60），修「人工智能与数据科学学院」等长名称压住右上角「已选」角标/越出卡片；角标移到卡片底部 `y=204..226`、字号 13，三条属性条下方不再与名称或数值重叠。属性进度条在 `_add_stat_row()` 内统一 `clampf(frac,0,1)`。`_on_char()`/`_on_yc()` 在 `_starting` 时忽略输入，避免切场景瞬间改选；`_on_gauntlet()` 失败路径去掉重复 `_update_lan_controls()`。`ui_smoke` 遍历 12 张卡断言长名称文字宽度不超过 184px、角标在名称和最后一条属性之后且不越出卡片底边；另断言生命科学原文「50%」保留、切场景时角色/曜彩不响应。验证：keywords 1207；sim 12 行；ui_play winner=1 round=9；ui_smoke；ui_start rolls=2；GAUNTLET OK；lan_state 108；ui_lan_anim；soak 2000 局 0 失败（68734 项）；fuzz valid 20000 步 0 失败（483035 项）；fuzz invalid 3000 步 0 失败（3008 项）；ui_stress 142 项 0 失败 0 泄漏；shot 七图刷新。
+> - 2026-12-02 选卡属性名与少年班攻击条（纯 UI，无规则/数值改动）：全部角色卡统一显示「生命值/攻击等级/防御等级」；标签在 `_add_stat_row` 共用，12 张卡一次生效。少年班 atk=0（自由选骰）攻击条按满格显示，数值保留 `?`。`ui_smoke` 遍历全部卡并断言少年班 `stat_frac=1.0`，`shot` 刷新。左上角单机/单挑去掉冗余「★=你」；联机保留星标并写「★ 是你」。
+> - 2026-12-02 美术可读性精修（纯 UI，无规则/数值改动）：选卡右栏 578px；曜彩 3 列 4 行、`YcScroll` 210px；InfoLabel 行距 4px 与分层着色；角色卡属性标签 16px；`GauntletHint` 17px+描边；战斗按钮禁用态、模式标签、敌方骰标题、DiceTip/LogLine/SelSumTitle 提亮；战绩表格列/行距 32/10。`ui_smoke` 断言 11 枚曜彩全部可见，`shot` 七图刷新。
+> - 2026-12-02 飘字/敌合计/挑战说明（纯 UI，无规则/数值改动）：伤害/回血飘字常规 52px、带来源 44px、敌方顶部 30px，寿命 1.4s、上浮 72px、堆叠 60/110px、描边 8px；敌方信息条 y24 预留顶部空间。`EnemyDiceTotal` 20→28px、最小高 30px。选卡页 `GauntletHint` 在「单挑中科大」上方显示「高难挑战 · 一命连战其余 N 个学院 AI（输一场即失败）」，单机显示、联机/已连接隐藏。`ui_smoke`/`gauntlet` 增加字号、位置、合计与说明显隐断言。
+> - 2026-12-02 单挑中科大（单机挑战模式，无规则/数值改动）：`select_ui` 单机选卡页在「开始对局」上方新增「单挑中科大」；按 `GameData.CHARACTERS` 展示顺序跳过自己依次挑战（12 角色时 11 场），每场 `Battle.setup` 重置双方满血，输一场即整轮失败，全部胜利通关；AI 使用各学院 `yc_reco`。`GameStateData` 新增 `gauntlet_active/order/index/wins/char_id/yc_name/cleared/failed` 与 `start_gauntlet/gauntlet_is_valid/gauntlet_advance/gauntlet_record_win/gauntlet_record_loss/gauntlet_restart/clear_gauntlet`；战斗页左上角固定三行「单挑中科大 第 N/M 场 / 我方 / 敌方」，胜负页显示进度，胜利后「下一场」、失败/通关后「重新挑战」，「返回选卡」成功切场景后才清空本轮；进度只跨场景保存在本次运行中，不落盘。`_setup_gauntlet_battle()` 只信 `gauntlet_char_id/yc_name` 并校验对手/无曜彩学院；状态失效时战绩页降级为只可返回；下一场/重新挑战切场景失败回滚进度。新增 `tests/gauntlet.gd`（非法输入/脏顺序/无曜彩化学/三行标签/满血/推荐曜彩/下一场/失效降级）。验证：GAUNTLET OK、ui_smoke/ui_start、全链；无规则/数值/服务端/git 改动。
+> - 2026-12-02 血条伤害/回血飘字（无规则/数值改动）：`Battle.hits` 覆盖全部伤害来源；新增 `Battle.heals`，`heal(p,n,idx=-1)` 返回实际回血量并记录 `{target, amount}`（满血/阵亡/KO 后不记录），内部调用传明确索引；快照包含并在客机视图置换 target，`restore_snapshot()` 拒绝非法 target/amount。`battle_ui._flush_hp_stream()` 逐条消费 hits/heals（不复制数组）：伤害红字 `-N`（带来源）、回血蓝字 `+N`，居中在角色血条上方；敌方顶部空间不足时用较小字号并左右排开，我方在底部向上错开。`ui_smoke` 覆盖单机颜色/文字/位置；`ui_lan_anim` 覆盖客机 target 置换后的本地红字/敌方蓝字。验证：keywords 1207、sim 12 行、ui_play winner=1 round=8、ui_smoke、ui_start、lan_state 108、ui_lan_anim、soak 69088 项、fuzz 482957/3008、ui_stress 142 项、shot 七图；无规则/数值/服务端/git 改动。
 > - 2026-12-01 未投掷骰显示占位 1（无规则/数值改动）：按用户反馈，首回合防御方不再全部空白。`DieVisuals.UNROLLED_FACE_TEXT="1"`，未投掷普通骰（value=0）/曜彩骰（face<0）只显示朝向镜头的第 0 面并临时改成 1，其余面隐藏；`_label_for()` 用 `face_text` meta 保存原文字，投出后恢复全部真实刻字。核心 `Die.value/face` 不变（0/-1），不参与结算；tooltip 与曜彩效果仍显示「未投掷」。`shot.gd` 夹具给敌方已提交骰补真实点数；`ui_smoke` 断言防御方 value=0、第 0 面为 1、其余隐藏，并覆盖曜彩第 0 面非 1 的占位/恢复。验证：keywords 1207、sim 12 行、ui_play winner=1 round=3、ui_smoke、ui_start、lan_state 100、ui_lan_anim、soak 68978 项、fuzz 483162/3008、ui_stress 142 项、shot 七图；无规则/数值/服务端/git 改动。本条取代同日早先“未投掷保持空骰面”的显示口径。
 > - 2026-12-01 占位 1 后效率/信号稳定性收口（无规则/数值改动）：`DieView` 增 `_labels_rolled` 缓存（-1/0/1），只在重建/骰面变化/未投掷↔已投出切换时写 Label3D；`battle_ui._animate_roll()` 先挂 `DiceRoll.finished` one-shot 再启动 `roller.roll()`，避免错过同步信号后白等 8 秒看门狗（正常结束/异常残留旧回调均断开）；`DieVisuals` 用 `FACE_TEXT_META`/`UNROLLED_FACE_INDEX` 常量；`ui_smoke` 增加同一视图“未投掷→投出→未投掷”的刻字缓存切换断言。验证：keywords 1207、sim 12 行、ui_play winner=1 round=8、ui_smoke、ui_start、lan_state 100、ui_lan_anim、soak 68968 项、fuzz 482962/3008、ui_stress 142 项、shot 七图；无规则/数值/服务端/git 改动。
 > - 2026-12-01 中心点数标题用词修正（无规则/数值改动）：按用户反馈把中间标题统一为「我方骰子点数」/「敌方骰子点数」；`battle.tscn` 默认值、`battle_ui._set_sum_side()` 动态标题及 `ui_smoke`/`ui_lan_anim` 断言同步；UI 场景/代码/测试无旧文案。验证：keywords 1207、sim 12 行、ui_play winner=1 round=4、ui_smoke、ui_start、lan_state 100、ui_lan_anim、soak 69102 项、fuzz 482430/3008、ui_stress 142 项、shot 七图。
@@ -14,12 +25,12 @@
 > - 2026-12-01 选骰展示（无规则/数值改动）：中心改为唯一 `SelSum` 圆环，只显示当前选骰一方的骰子点数——我方蓝「我方骰子点数」、对方红「敌方骰子点数」，由 `_active_idx`（0/1/-1）驱动；LAN 对手选骰时用 `_enemy_live_ids` 实时预览、否则用已提交 `players[1].sel`，都没有显示 0。移除 `EnemySelSum` 并列粉圈。敌方 `EnemyDiceTotal` 移到骰行下方（仅提交后显示）；新增右下 `PlayerDiceBlock`（合计在上、5 列 96×132、标题「我方所选」在下），右缘 1540/底缘 906 与左上敌块镜像；我方提交后候选行隐藏、所选骰子移到右下块，新回合恢复候选行。`_own_selected()` 过滤已移除曜彩骰并按值排序；`_active_idx` 在 PVE 阶段/提交、LAN 主机本地/远程、客机快照 `active` 视图置换时同步，纯 UI 不参与权威结算。验证：keywords 1207、sim 12 行、ui_play、ui_smoke（单中心蓝/红/隐藏、贴块布局）、ui_start、lan_state 100、ui_lan_anim、soak 68876 项、fuzz 482857/3008、ui_stress 142 项、shot 七图（新增 `shot_own_selected.png`）；双进程完整 LAN 一局 host winner=0 / client winner=1（round=10，镜像），探针已删。
 > - 2026-12-01 第三轮复查（无规则/数值改动）：新增 `DieVisuals.face_labels_visible()/apply_face_label_visibility()`，`DieView` 与 `DiceRoll` 共用——修复未投掷曜彩骰在 3D 投骰演出中露出第 0 面刻字（可能恰好是 1 点）。中心合计隐藏拆为 `_sum_anim_hidden`（投骰/重投/曜彩演出）与 `_sum_phase_hidden`（结算/终局/超时/断线），动画结束只清动画标志，不会误恢复结算/终局合计；坏 anim meta 不再永久隐藏；ACK 拒绝/无动画时恢复。LAN `SELECTION` 预览只更新合计标签（避免整页 refresh 提前消费掉血飘字）、重复预览去重、发送前检查连接与回合、接收端拒绝非法回合/阶段；`_on_reroll` 重投前真正隐藏合计。验证：keywords 1207、sim 12 行、ui_play、ui_smoke（两态隐藏断言）、ui_start、lan_state 100、ui_lan_anim（预览过滤）、soak 68900 项、fuzz 482930/3008、ui_stress 142 项、shot 六图；双进程完整 LAN 一局 host winner=1 / client winner=0（round=10，预览 18/20），预览 RPC 双向探针 OK（已删）。**该显示口径已被上方占位 1 条取代；隐藏错误第 0 面的实现保留。**
 > - 2026-12-01 首回合防御方空骰面 + 双方选骰合计 + LAN 实时预览（无规则/数值改动）：`_open_round_ui()` 不再预投双方，改为各阶段 `roll_phase(idx)`；首回合防御方未投出前保持空骰面（`DieView` 隐藏 Label3D），标题「敌方未投掷」，第 2 回合起未重投仍显示「敌方上回合」。战斗页中心新增粉色 `EnemySelSum` 圆环，与蓝色 `SelSum` 并列：我方随 `_sel` 实时求和，敌方在提交（`_en_committed`）或 LAN 实时预览（`_enemy_live_ids`）时显示，投骰/结算/终局隐藏；移除 0.9 秒短时 `_enemy_sum_shown`。协议升 v4，新增 `SELECTION` 预览 RPC（`send_selection_preview/selection_preview_received`，带 round/phase；`LanProtocol.valid_preview_ids` 过滤），只作 UI 提示，不参与权威结算；`_yaocai_face_fx` 对 face<0 返回空。验证：keywords 1207、sim 12 行、ui_play、ui_smoke（空骰面/双合计/预览）、ui_start、lan_state 100、ui_lan_anim、soak 68850 项、fuzz 483140/3008、ui_stress 142 项、shot 六图；双进程完整 LAN 一局 host winner=1 / client winner=0（round=10，预览包 18/20），探针已删。无规则/数值/服务端/git 改动。**该条“空骰面”显示口径已被上方占位 1 条取代；不预投/各阶段投骰的核心逻辑保留。**
-> - 2026-12-01 联机复查收口（无规则/数值改动）：`LanProtocol.valid_selection()` 要求有曜彩角色必须带曜彩（空曜彩只允许 yc=0 角色）；`LanSession` 大厅状态/倒计时取消增加 `game_active` 守卫，`_clear_ready_state()` 统一清准备；`LanUi` 兼容 `Array`/`PackedStringArray`；`lan_state` 97 项（现 100）。
+> - 2026-12-01 联机复查收口（无规则/数值改动）：`LanProtocol.valid_selection()` 要求有曜彩角色必须带曜彩（空曜彩只允许 yc=0 角色）；`LanSession` 大厅状态/倒计时取消增加 `game_active` 守卫，`_clear_ready_state()` 统一清准备；`LanUi` 兼容 `Array`/`PackedStringArray`；`lan_state` 97 项（现 122）。
 > - 2026-12-01 欢迎页骰子缩小 / 返回按钮 / 联机入口收口 / 主机地址与准备倒计时（无规则、数值改动）：起始页 `TRAY_SPREAD` 1.35→2.1，骰子约 120–150px，接近战斗候选骰；选卡页 `QuitBtn`→`BackBtn`「返回」，`_on_back()` 结束 LAN 会话后切 `start.tscn`；单机选卡隐藏联机按钮/状态行，好友对决进入联机模式才显示「联机设置」/准备状态；主机地址按 `IP.get_local_interfaces()` 列出各网卡 IPv4/公网 IPv6（2000::/3），VPN/ULA/链路本地单列，地址滚动 320px；局域网协议 v3 新增 READY + 倒计时，双方选角合法后各点「准备」，主机在双方准备后启动 3 秒真实时间倒计时，客机同步显示「3/2/1/开始！」；本地点准备即锁定选角（取消准备后可改选），倒计时期间不可取消；取消/断线/重赛/开局清空准备；`host_start()` 必须双方已准备。验证：`keywords 1207`、sim 12 行、`ui_play`、`ui_smoke`、`ui_start`（返回回 Start）、`lan_state 97`、`ui_lan_anim`、`ui_stress 142`、`shot` 全绿；双进程倒计时均约 3202ms 后进入 Battle，完整 LAN 一局 host winner=0 / client winner=1（round=9，探针已删）。无规则/数值/服务端/git 改动。
 > - 2026-12-01 欢迎页/选卡/战斗统一（无规则/数值改动；选卡联机按钮/开始按钮口径已被上条取代）：开场保留 110 帧原片 + 白光但播完自动切 `start.tscn`，不再有「开始游戏」按钮/透明点击层/开场 BGM/162 帧循环（循环帧只供战斗 ambient）；起始页「单机游戏」「好友对决」都切同一个 `select.tscn`，好友对决只置 `GameStateData.lan_prompt` 让选卡页自动打开唯一联机浮层，起始页不再建会话/维护第二套 LAN UI；当时选卡页始终显示联机按钮与状态行（单机显示“单机模式”），按钮文案恒为「开始对局」（该口径已被上条“单机隐藏联机入口 + 准备/倒计时”取代），角色卡徽章/字号与曜彩按钮全部放大（44px 高、字 20，11 枚仍全可见）；战斗页左上角状态标签单机/联机共用（PVE=单机对战/我方/敌方 AI，LAN=主机/客机昵称），结算页统一「返回选卡 / 再来一局」，PVE 也支持再来一局；PVE 与 LAN 主机共用 `_open_round_ui()/_settle_round_ui()` 回合开始/结算大字。验证：ui_start/ui_smoke/ui_play/lan_state/ui_lan_anim 全绿；双进程起始页→好友对决→选卡→开局并打到第 12 回合终局（host winner=0 / client winner=1，统一结算页「返回选卡/再来一局」）；PVE 再来一局探针重开 Battle（探针已删）。
 > - 2026-12-01 第二轮代码复查（无规则/数值/联机逻辑改动）：开场 `Video` 改 `KEEP_ASPECT_COVERED`（与 `_update_overlay` 的 cover 点击层一致，修非 16:9 窗口按钮错位），`_update_overlay` 缓存视口尺寸只在 resize 重算；选卡曜彩按钮 48→42px、行距 10→8，11 个曜彩 6 行 292px 全部在 300px `YcScroll` 内（`ui_smoke` 断言 + shot 目检）；`select_ui` START 负载增加数组类型与本地角色/曜彩校验，抽 `_lan_start_failed()`，LAN 浮层支持 Esc 关闭；`battle_skin` 已显示面板立即套皮肤并校验节点。验证：`ui_start`/`ui_smoke`/`ui_play`/`lan_state`/`ui_lan_anim`/`ui_stress`/`shot` 全绿；临时双进程选卡页开局探针 host physics/网络渗透、client math/重复试验均进入 Battle（players=2，探针已删）。
 > - 2026-12-01 视觉合并后复查与稳定性收口（无规则/数值/联机逻辑改动）：确认核心/结算/AI/`lan_*`/`battle_ui.gd`/`start.tscn`/`start_ui.gd` 未在合并中修改；战斗场景 44 个 `%` 节点与功能节点 offset/size/text/visible/mouse_filter 与合并前一致；选卡状态机函数不变。修复/收口：选卡联机状态行 `_net_bar` 增加 `AUTOWRAP_WORD_SMART` + 最多 3 行（超出省略），右侧 `YcScroll` 330→300 预留 30px（1080p 实测 3 行状态 body_min=792 与内高 792 恰好不溢出）；开场 `_enter_loop` 先取回原片在途线程预取再清空；确认乒乓 0/161 是两端不是相邻帧，缓存继续用 `absi`（不采用环形距离，避免多留约 30% 帧）；开场切换起始页失败时恢复画面/按钮；`opening.gd`/`bgm.gd` 离开场景树显式 stop 音轨；`battle_skin` 缓存 StyleBox 并对缺失节点降级；`ui_smoke` 增加 `_net_bar.autowrap_mode` 断言。验证链全绿，窗口模式开场 110→162 帧切换/点击切 Start、普通 `quit()` 无资源泄漏；`gameplus/` 已在合并验证后按用户要求删除（276 个源素材文件全部已复制到 `game/assets/`）。
-> - 2026-12-01 gameplus 视觉合并（无规则/数值/联机逻辑改动）：按用户四项决定合入开场（110 帧原片 + 162 帧乒乓循环）、选卡 Night-Lab 重设计与战斗全套视觉（`bg_lab_night` 背景 + 162 帧动态环境 + 暗角 + 深色玻璃面板 + BGM）；起始页保持现状。主场景改为 `opening.tscn`（后续已改为自动跳转、无开始按钮/循环）；选卡页保留当前联机/单机逻辑，只替换视觉与版式；战斗场景保留当前全部节点/布局/LAN 快照动画，`RoundLabel` 移入 `RoundChip` 但仍为 `%RoundLabel`。素材在 `game/assets/`（272 JPG + 3 WAV + 1 PNG），`--import` 276 步；无头模式跳过开场/环境/背景音乐纹理与播放。验证链全绿，shot 六图目检，真实双进程 ENet 一局 host `winner=0 round=11` / client `winner=1 round=11`、score `[1,0]`；临时探针与额外截图已删。`gameplus/` 源目录已在合并验证后删除，运行时只用 `game/assets/`。
+> - 2026-12-01 gameplus 视觉合并（无规则/数值/联机逻辑改动）：按用户四项决定合入开场（110 帧原片 + 162 帧乒乓循环）、选卡 Night-Lab 重设计与战斗全套视觉（`bg_lab_night` 背景 + 162 帧动态环境 + 暗角 + 深色玻璃面板 + BGM）；起始页保持现状。主场景改为 `opening.tscn`（后续已改为自动跳转、无开始按钮/循环）；选卡页保留当前联机/单机逻辑，只替换视觉与版式；战斗场景保留当前全部节点/布局/LAN 快照动画，`RoundLabel` 移入 `RoundChip` 但仍为 `%RoundLabel`。素材在 `game/assets/`（272 JPG + 3 WAV + 1 PNG），`--import` 276 步；无头模式跳过开场/环境/背景音乐纹理与播放。验证链全绿，shot 六图目检，真实双进程 ENet 一局 host `winner=0 round=8` / client `winner=1 round=8`、score `[1,0]`；临时探针与额外截图已删。`gameplus/` 源目录已在合并验证后删除，运行时只用 `game/assets/`。
 > - 2026-12-01 联机模块复查与稳定性收口（无规则/数值改动）：主机侧大厅/动作/`BATTLE_READY`/再来一局 RPC 统一要求 `handshake_done`（大厅类还要求未开局），半开连接不能推进选角/对局；客机 `_rpc_result` 优先采用主机 RESULT 的权威 `score`（旧包无 score 才按 winner 累加）；客机开局快照同一 revision 只尝试恢复一次，连续 3 份坏快照以“状态同步失败（快照无效）”收局；客机 RESULT 到达时结束当前人类阶段，异常 winner 不再卡住 `_human_phase`；新回合快照取消上一回合残留的“敌方选骰合计”计时。双进程真实 ENet 全场景两局含再来一局：逐快照 `meta/data` 哈希两轮 201/201、110/110 均无差异、客机 revision 连续无缺（163/145、63/103）、每局 3D 投骰 48/48、42/42 与 20/20、30/30 一致、视图置换后状态签名逐快照一致；开窗双实例截图核对同回合骰面/镜像战绩一致，临时探针与截图已删除。主机侧投骰/曜彩/重投的动画快照已统一收敛为 `_lan_publish_anim()`（先隐藏对应骰行、带 anim meta 发布，消除 5 处重复构造）；重构后真实双进程战斗探针一局 `round=14`、动画 35/35、胜负镜像通过（探针已删）。
 > - 2026-12-01 开局双方投骰（无规则/数值改动；已被同日第三轮“各阶段投骰 + 空骰面”取代）：首回合防守方原来要等自己阶段才投骰，导致客机自己的骰面为空、主机敌方行无客机骰子；当时改为 PVE/LAN 在 `round_open` 后预投双方骰子，各阶段仍播放一次投骰演出（`roll_phase` 幂等），快照从回合开始就包含双方骰面；双进程强制主机先手/客机先手及完整一局均通过。预投会让防御方在演出前提前露出结果，第三轮已改为各阶段投掷、未投骰按用户口径显示占位 1（核心 value=0）。
 > - 2026-11-30 客机重投/曜彩显示修复（无规则/数值改动）：客机动作发出后 `_run_lan_view()` 正 await `_human_phase()`，动画快照只能排队无法播放，骰行一直隐藏；现在 `_human_phase()` 等待循环直接消费 `_lan_anim_queue`，播完主机下发的 3D 演出再恢复输入；动画 id 缺失时也恢复骰行/输入。`ui_lan_anim` 增加对应断言；临时双进程真实对局强制客机重投验证 `saw=true ok=true row=true human=true dice=5`，探针已删除。
@@ -96,7 +107,7 @@
 | `LICENSE` | GNU GPL v3 |
 | `.gitignore` | Godot 4 标准模板（`.godot/`、`*.exe`、导出产物、`*.tmp` 等）；**未忽略 Excel 锁文件 `~$*.xlsx`** |
 | `game/` | Godot 4.7.2 工程（可执行内容全在这里），结构见 §5 |
-| `_frames/` | scratch：原作录屏抽帧 `ex1_*.jpg`(8)/`ex2_*.jpg`(14)（**唯一动态参考，勿删**）、shot.gd 输出的 `shot_*.png`(6)（覆盖生成；含 `shot_dice_selected.png`）；历史探针图已清理（2026-10-24） |
+| `_frames/` | scratch：原作录屏抽帧 `ex1_*.jpg`(8)/`ex2_*.jpg`(14)（**唯一动态参考，勿删**）、shot.gd 输出的 `shot_*.png`(7)（覆盖生成；含 `shot_dice_selected.png`）；历史探针图已清理（2026-10-24） |
 | `_xlsx/` | scratch：**仅存 `original-backup.xlsx`**（写 B 列前的原表备份，永久保留，勿删）；解包产物与解析记录已清理（2026-10-24） |
 
 > 已不在仓库但文档里可能还被提到的：`示例1.mp4` / `示例2.mp4`（原作参考录屏，已移除，仅存 `_frames/ex*_*.jpg` 抽帧）；`银河战力党-官方资料汇编.md`（网络抓取件，用户明示可能有误、非权威，xlsx 优先）。
@@ -123,11 +134,12 @@ game/
                            再求和、并列目标随机取；地球「攻击后」在攻击结算后、中毒前生效，不参与本次伤害；
                            多来源连击按 combo_count 逐段结算；do_reroll 强制带命定骰并返回实际集合）；
                            damage()/heal() 对 HP≤0 目标返回并钳 HP≥0，
-                           damage() 写 hits 逐笔掉血事件；KO 后所有效果停止（逐迭代/逐效果 winner 守卫）
+                           damage() 写 hits 逐笔掉血事件、heal() 写 heals 逐笔回血事件；KO 后所有效果停止（逐迭代/逐效果 winner 守卫）
     ai.gd                  AIController：枚举选骰贪心（_trigger_bonus 条件口径与 eval_cond 一致；
                            不屈一次性已用不再估值）；choose_reroll 返回勾选数组（核心层会补命定骰）
     driver.gd              Driver：同步编排（模拟用）run_round/run_game；攻方 commit 致死后跳过阵亡方防御阶段
-    game_state.gd          GameStateData：静态变量 char_id/yc_name（跨场景）
+    game_state.gd          GameStateData：静态变量 char_id/yc_name（跨场景）、gauntlet_*（单挑中科大进度）、
+                           gauntlet_is_valid（角色/曜彩/顺序/下标/胜场一致性校验）
   scripts/net/
     lan_protocol.gd        局域网协议常量/校验：VERSION=4（动作包含 round；大厅 READY/COUNTDOWN；战斗内 SELECTION 实时选骰预览；旧客机握手拒绝）、UDP 42420、昵称 1–16、IPv4/IPv6（去 []；
                            拒绝 %zone，ENet 无法建连）、选角合法性、动作类型、预览 id 过滤、单包 64 KiB 上限
@@ -140,10 +152,14 @@ game/
                            断线判负后 _shutdown_peer 关闭 ENet，不保留监听；reset/close 先置 _ended；
                            客户端各 RPC 有结束态守卫
   scripts/ui/
-    opening.gd             开场（主场景 scenes/opening.tscn）：110 帧原片 + 4.18s 白光，4.54s 自动
-                           淡黑切 start.tscn；没有开始按钮/透明点击层/开场 BGM，也不加载 162 帧循环；
+    opening.gd             开场（主场景 scenes/opening.tscn）：INTRO_FMT=assets/intro/ 110 帧原片 24fps
+                           + 4.18s 白光，4.54s 自动淡黑切 start.tscn；原片挂轻度调色 shader
+                           （INTRO_GRADE_CODE：降霓虹饱和/提对比/压高光，2026-12-02 用户裁决回退原片）；
+                           没有开始按钮/透明点击层/开场 BGM，也不加载 162 帧循环；
                            无头模式跳过纹理/音轨但保留时间轴（ui_start 验证自动跳转）
-    start_ui.gd            起始页（scenes/start.tscn）：霓虹背景 + 左侧 3D 骰盘 + 右侧模式卡；
+    start_ui.gd            起始页（scenes/start.tscn，Night-Lab 统一）：Bg(bg_lab_night)+BgDim+Atmosphere 背景
+                           （不再自绘霓虹竞技场）+ 左侧 3D 骰盘（钢质圆台/青钢环/玻璃面板）+ 右侧模式卡
+                           （单机琥珀主操作/好友青描边+小方片徽章）+ 右下版本标签；
                            骰盘固定 2 顶刊论文（6面99）+2 普通六面+1 普通八面，进入自动投一次、点击重投；
                            复用 DiceRoll/DieVisuals，TRAY_SPREAD=2.1 放大起始页镜头/摆位，屏幕骰子约
                            战斗页 128×150 大小；「单机游戏」与「好友对决」都切同一个 select.tscn，
@@ -152,8 +168,9 @@ game/
                            逐网卡列出 IPv4/公网 IPv6 2000::/3，VPN/ULA/链路本地单列；去重/过滤
                            loopback/APIPA），纯展示无 RPC
     select_ui.gd           选卡 Night-Lab 重设计（单机/联机同一版式）：运行时生成 4 列角色卡
-                           （296×226，院系色条/徽章 54/角色名 20/生命攻击防御 15+22）与 2 列曜彩按钮
-                           （44px 高/6px 行距、字 20，11 枚 6 行全部可见）；右侧 562px 出战确认面板；
+                           （296×226，院系色条/徽章 54/角色名 20、长名 16/生命值、攻击等级、防御等级
+                           16+22；「已选」角标在卡片底部属性条下方）与 3 列曜彩按钮
+                           （44px 高/6px 行距、字 20，11 枚 4 行全部可见）；右侧 578px 曜彩/出战信息面板（无「出战确认」标题）；
                            信息栏显示骰池构成与 Excel 原文介绍；少年班显示「攻?」；主操作按钮琥珀启用态
                            （_style_primary），联机按钮青色描边（_style_outline），角色卡/曜彩按钮
                            选中态与推荐星标由 _apply_card_style/_apply_dice_style 统一；
@@ -166,7 +183,12 @@ game/
                            _lan_start_failed）
     ambient_bg.gd          战斗页动态背景：loop_*.jpg 顶部 515/659 区域，24fps 乒乓（2*162-2 周期），
                            线程预取 ±12 帧、常驻约 30 张；按 cover 顶部对齐铺满，父节点裁切；
-                           无头模式跳过纹理加载
+                           循环纹理挂色彩分级+轻微景深 shader（提对比/降饱和/冷调+5-tap 模糊）让背景退后；
+                           无头模式跳过纹理加载与 shader
+    battle_atmosphere.gd   程序化氛围层（战斗/选卡共用，2026-12-02 视觉方向 A）：blend_add canvas shader 的
+                           渐变天幕+4 个漂移光斑+稀疏尘粒（TIME 驱动，无每帧脚本开销）；暗角呼吸 tween 作用于
+                           同场景 Vignette（选卡无该节点自动跳过）；节点位于 BgDim 之上、Vignette 之下；
+                           mouse_filter=IGNORE；无头 visible=false 跳过 shader
     bgm.gd                 选卡/战斗 BGM：给 AudioStreamWAV 设全曲 LOOP_FORWARD 后 play()；
                            无头模式跳过 play()（dummy 音频驱动退出会泄漏 playback）
     battle_skin.gd         战绩面板显示时覆盖 Night-Lab 深色玻璃 StyleBox（battle_ui._show_summary
@@ -187,7 +209,7 @@ game/
                            曜彩骰按钮底部标注当前面技能（金色有技能/灰色无效果）；
                            曜彩六面表卡片（_make_face_cell，3×2 点数+效果，_fit_yc_popup 窄窗降列）；
                            双方 HP 进度条（#E9517D，refresh 同步）；
-                           掉血反馈（_flush_hits/_damage_feedback，主伤害/连击/反击/瞬伤/荆棘/中毒统一闪红+飘字）；
+                           血量反馈（_flush_hp_events/_damage_feedback/_heal_feedback，主伤害/连击/反击/瞬伤/荆棘/中毒统一红字、回血蓝字）；
                            骰型配色（4 天蓝/6 紫/8 橙/12 与曜彩近黑+蓝紫，3D 材质由 DieVisuals 统一生成）；
                            效果显示弹窗（glossary.gd，原关键词图鉴；效果名点击展开，
                            列表可滚动查看全部 18 条并高亮/定位到所点效果）；
@@ -203,6 +225,7 @@ game/
                            客机 _lan_anim_queue 串行播放并在动画/ACK 前锁输入；客机 UI 就绪发 BATTLE_READY，
                            主机收到才开第一轮；客机收到 RESULT 先播完排队动画再收战绩面板（断线/异常立即停）；
                            客机动作只发 use_yaocai/reroll/commit（协议 v4：动作带 round、大厅 READY + 3 秒倒计时、战斗内 SELECTION 实时选骰预览；选角校验要求有曜彩角色必须带曜彩；主机按 round/phase 拒绝迟到包）；60 秒真实时间超时；终局会话比分 + 再来一局
+                           单挑中科大：_setup_gauntlet_battle 只信 gauntlet_char_id/yc_name，对手取 gauntlet_current_opponent、AI 曜彩取 yc_reco；_mode_label 三行显示场次/我方/敌方；_gauntlet_summary_data 单场只记一次胜负，状态失效时降级只可返回；_setup_gauntlet_summary_buttons 胜场「下一场」、失败/通关「重新挑战」；_on_gauntlet_rematch 切场景失败回滚 index/wins/flags
     glossary.gd            GlossaryPanel：效果显示弹窗（18 条定义照录 DESIGN §3 / GameData.KEYWORDS；
                            列表可滚动，打开时高亮并定位到所点效果，行可点击切换高亮；
                            _fit_to_viewport 窄窗按边距收窄）
@@ -226,7 +249,7 @@ game/
                            （36 组场景 1207 断言，改核心结算必跑，应 pass=1207 fail=0）
     ui_driver.gd           ui_play/ui_stress/shot 共用的假人操作（曜彩 → 进攻期重投 → 选满/选一颗确认）
     ui_play.gd             无头假人：走人类 UI 全路径（含重投、曜彩使用；time_scale=10，约 5–10s）
-    lan_state.gd           LAN 快照/协议/会话单测（97 项）：Battle.snapshot/restore_snapshot 往返、Die 引用一致、
+    lan_state.gd           LAN 快照/协议/会话单测（122 项）：Battle.snapshot/restore_snapshot 往返、Die 引用一致、
                            客机 view_idx=1 视图置换、非法版本/重复骰 id（同玩家/跨玩家）/重复选骰/选择对方骰/非法角色/骰面合法但玩家/ctx/attacker/winner 非法时不污染现有 Die、
                            昵称/IP/选角/64 KiB 校验、断线计分、同帧重建固定节点名、连接失败前清角色、终局后断开不计分、
                            RESULT 比分优先采用主机 score（缺失/非法才按 winner 累加）、大厅主机掉线不判胜负、无客机不可开始、
@@ -248,7 +271,7 @@ game/
                            战绩页由脚本自动打完真实对局后截图，不是手工摆数据）
 ```
 
-**战斗界面布局（1080p 坐标，参照原作截图定稿）**：敌方信息条 x360 起、y16 起（左右 20/上下 8px 内边距；名字/HP 文本/HP 进度条/曜彩行 → 被动 → 状态，只按内容收紧，不再包骰块）→ 敌方骰块在框外、名字正下方 x380（cell 96×132 = 3D 96×96 + 36px/13px 提示、不可点击；Grid 5 列、第 6 颗换行；来源标题在上、合计「总计 N」在骰行**下方**，仅提交后显示；块宽上限 884，不越过居中横幅文字）→ 横幅 y252–312 / 预期效果 y318–368（居中）→ 中心选骰合计：唯一 `SelSum` 圆环 x±60、y −70..50（只显示当前选骰方：我方蓝「我方骰子点数」/对方红「敌方骰子点数」；投骰/结算/终局隐藏）→ 结算 Big y380–560 → 回合数左中 → 投骰演出 RollView y380–680 居中透明 → 选骰提示 DiceTip y664–692（点击选择/取消 + 已选/需选，已上提避免贴骰顶）→ 骰子候选 DiceRow x±700、y720–870、separation 16（cell 128×150 = 上部 128×108 无边框 Button 内 3D 渲染区 + 下部 42px、16px 字号效果提示）→ 我方所选块 `PlayerDiceBlock` 右下：右缘 1540（=1920−380，与敌块镜像）、底缘 906（玩家条上沿 910 前 4px），合计「总计 N」在上、Grid 5 列 96×132、标题「我方所选」在下；提交后候选行隐藏、第 6 颗换行时块向上生长 → 日志 LogLine y872–910 → 玩家信息条 y910–1064（左右 20/上下 8px 内边距；名字/HP/曜彩行 → 被动 → 状态独立行，被动/状态 22px）→ 操作按钮右列固定 260px、x1620–1880、y560–1040（重投/曜彩长文案强制双行，避免按钮文本撑宽 VBox 向左扩展压住玩家信息栏；确认按已选/需选数启用）→ 曜彩弹窗右上 x1300–1880、y100–600（580×500，六面卡片 3×2；窄视口按 40px 边距收窄并降列）。效果显示基准 1000×820 居中、战绩面板 1040 宽×内容高度（300~520）居中（SummaryView 全屏 65% 黑色遮罩 + 不透明面板），窄视口均按边距收窄。选卡页为 1280px 内容列居中（CenterContainer；CharScroll 固定最小高 330，角色 4 列、曜彩 6 列）。**约束：每颗骰的 SubViewport 尺寸 = cell 渲染区（普通 128×108、敌方 96×96）；`DieView._apply_rest()` 按投影包围盒把骰子移到渲染区正中，并按 `max(2.0, max(bbox_h, bbox_w/aspect)/0.94)` 自动放大正交 size（d8 约 2.5），避免 d4/d8/d12 顶尖/边角被裁；改 cell 尺寸必须同步 SubViewport 与镜头。**
+**战斗界面布局（1080p 坐标，参照原作截图定稿）**：敌方信息条 x360 起、y24 起（左右 20/上下 8px 内边距；顶部留出放大后的敌方伤害飘字；名字/HP 文本/HP 进度条/曜彩行 → 被动 → 状态，只按内容收紧，不再包骰块）→ 敌方骰块在框外、名字正下方 x380（cell 96×132 = 3D 96×96 + 36px/13px 提示、不可点击；Grid 5 列、第 6 颗换行；来源标题在上、合计「总计 N」在骰行**下方**、28px，仅提交后显示；块宽上限 680，不越过居中横幅文字）→ 横幅 y252–312 / 预期效果 y318–368（居中）→ 中心选骰合计：唯一 `SelSum` 圆环 x±60、y −70..50（只显示当前选骰方：我方蓝「我方骰子点数」/对方红「敌方骰子点数」；投骰/结算/终局隐藏）→ 结算 Big y380–560 → 回合数左中 → 投骰演出 RollView y380–680 居中透明 → 选骰提示 DiceTip y664–692（点击选择/取消 + 已选/需选，已上提避免贴骰顶）→ 骰子候选 DiceRow x±700、y720–870、separation 16（cell 128×150 = 上部 128×108 无边框 Button 内 3D 渲染区 + 下部 42px、16px 字号效果提示）→ 我方所选块 `PlayerDiceBlock` 右下：右缘 1540（=1920−380，与敌块镜像）、底缘 906（玩家条上沿 910 前 4px），合计「总计 N」在上、Grid 5 列 96×132、标题「我方所选」在下；提交后候选行隐藏、第 6 颗换行时块向上生长 → 日志 LogLine y872–910 → 玩家信息条 y910–1064（左右 20/上下 8px 内边距；名字/HP/曜彩行 → 被动 → 状态独立行，被动/状态 22px）→ 操作按钮右列固定 260px、x1620–1880、y560–1040（重投/曜彩长文案强制双行，避免按钮文本撑宽 VBox 向左扩展压住玩家信息栏；确认按已选/需选数启用）→ 曜彩弹窗右上 x1300–1880、y100–600（580×500，六面卡片 3×2；窄视口按 40px 边距收窄并降列）。效果显示基准 1000×820 居中、战绩面板 1040 宽×内容高度（300~520）居中（SummaryView 全屏 65% 黑色遮罩 + 不透明面板），窄视口均按边距收窄。选卡页为 Night-Lab 版式：4 列角色卡（296×226）+ 右侧 578px 曜彩/已选信息面板（曜彩 3 列 4 行、`YcScroll` 210px，无「出战确认」标题）；`CharScroll` 为 root 直系 ScrollContainer，不再套 CenterContainer。**约束：每颗骰的 SubViewport 尺寸 = cell 渲染区（普通 128×108、敌方 96×96）；`DieView._apply_rest()` 按投影包围盒把骰子移到渲染区正中，并按 `max(2.0, max(bbox_h, bbox_w/aspect)/0.94)` 自动放大正交 size（d8 约 2.5），避免 d4/d8/d12 顶尖/边角被裁；改 cell 尺寸必须同步 SubViewport 与镜头。**
 
 **Battle 分步 API（回合编排顺序，用户指定）**：
 `round_open()`（清 sel、攻方重投=2）→ 每方阶段：`roll_phase(idx)`（**不预投**；未投掷普通骰 value=0、曜彩骰 face=-1，界面按 2026-12-01 用户口径显示占位「1」，核心不参与结算）→ 可选 `roll_yaocai(idx,phase)` → 攻方可 `do_reroll(idx, dice数组)` ×2（返回实际重投集合；命定骰会被强制加入）→ `commit_selection(idx,phase,sel)`（确认即锁定）→ 双方完成后 `settle()` → `round_close()`。
@@ -266,8 +289,8 @@ game/
 | 攻/防等级与上限 | `battle.gd atk_eff() / def_eff() / selection_count() / pool_count()`；`atk_set`（工程）优先于 `atk_perm`，一律按普通骰数封顶 |
 | 一回合的结算流程 | `battle.gd settle()`（顺序注释在函数上方）；改骰点的 `_apply_leap()` / `_apply_hacks()` 必须在求和之前，且受 `winner < 0` 守卫；地球「攻击后」在主伤害/连击/反击之后、中毒之前评估（`_ctx_a.atk_value` 已更新为最终攻击值） |
 | 「受到伤害」被动 | `battle.gd _eval_on_damaged()`——仅 settle 的主伤害/每段连击后调用，均有 `winner < 0` 守卫 |
-| 扣血 / 治疗 / 胜负判定 / 逐笔掉血事件 | `battle.gd damage()`（HP≤0 直接返回；钳 HP≥0、设 winner、写 stats（实际扣血）、向 `hits` 记 `{target, amount, kind}`，返回实际扣血）/ `heal()`（HP≤0 不复活）；`amount` 为扣血前后差值（不屈时与名义伤害不同） |
-| 掉血飘字 / 闪红 / HP 进度条 | `battle_ui.gd _flush_hits() / _damage_feedback()`（在 `refresh()` 末尾消费 `battle.hits` 新增事件，按 target 叠放）；HP 条节点 `%EnemyHpBar/%PlayerHpBar`，样式 `_style_hp_bar()`，数值随 `refresh()` 同步 |
+| 扣血 / 治疗 / 胜负判定 / 逐笔血量事件 | `battle.gd damage()`（HP≤0 直接返回；钳 HP≥0、设 winner、写 stats（实际扣血）、向 `hits` 记 `{target, amount, kind}`，返回实际扣血）/ `heal(p,n,idx=-1)`（HP≤0 不复活；内部调用传明确索引，返回实际回血并向 `heals` 记 `{target, amount}`）；`amount` 为扣血/回血前后差值（不屈/满血上限时与名义值不同） |
+| 血量飘字 / 闪色 / HP 进度条 | `battle_ui.gd _flush_hp_events() / _flush_hp_stream() / _damage_feedback() / _heal_feedback() / _spawn_hp_float()`（在 `refresh()` 末尾消费 `hits`/`heals` 新增事件；伤害红 `-N`、回血蓝 `+N`；常规 52px、带来源 44px、敌方顶部 30px，寿命 1.4s，锚定 `%EnemyHpBar/%PlayerHpBar` 上方；单机/LAN 主机/LAN 客机共用）；HP 条样式 `_style_hp_bar()`，数值随 `refresh()` 同步 |
 | 弹窗尺寸自适应 | `glossary.gd _fit_to_viewport()`（效果显示 1000×820 居中）、`battle_ui.gd _fit_yc_popup()`（曜彩 580×500 右缘 40，窄窗 3→2→1 列）与 `_fit_sum_panel()`（战绩 1040 宽×内容高度 300~520 居中）；均接视口 `size_changed` |
 | 曜彩可用性与中文原因 | `battle.gd yaocai_usable()` / `yaocai_reason()`（两者口径必须严格一致，keywords 有一致性断言） |
 | 重投 / 命定锁定 | `battle.gd do_reroll()`（返回实际重投集合，命定骰强制加入）/ `is_mingding()` / `_enforce_mingding()`；人类/AI 重投动画必须用 `do_reroll()` 的返回值 |
@@ -281,7 +304,7 @@ game/
 | 逐骰效果标注、预期效果汇总行 | `battle_ui.gd _phase_passives() / _hint_passives() / _die_fx_hints() / _die_lit_fx() / _active_fx() / _refresh_preview()`：`_phase_passives` 统一「当前阶段生效被动」过滤；`_hint_passives` 再做「骰值条件白名单 + 有效果词」过滤（浅色/金色共用）；`_die_fx_hints` 用 `AIController.combinations()` 穷举刚好 need 颗且含命定骰的选择、用 `Battle.eval_cond()` 判定（对子类还要求该骰能凑对）；`_die_lit_fx` 用 `_sel_ready()` 逐骰判定「确定会生效」（对子类选中即金、其余须选满），可由 `_sync_dice_row` 传入预计算的 `hint_pas` 复用，`_active_fx` 供预期效果行；提示渲染在 `DieView` 骰下 RichTextLabel（普通骰不显示面数，浅色=可能 / 金色=已生效） |
 | 信息条徽章与状态栏 | `battle_ui.gd _add_stat_badges() / _refresh_badges() / _atk_badge_text() / _def_level_shown() / _status_text()`；状态栏是信息条 VBox 的独立第三行，不要塞回横向 Row；信息栏内边距由 `_pad_info_bar()` 统一设置；力量「（下回合）」标记遍历 strength 任一层（可能永久 + 临时混合） |
 | 终局战绩页 | `battle_ui.gd _show_summary() / _summary_text()`（总回合数用 `battle.round - 1`，因 round_close 无条件 +1）；`shot.gd` 的战绩截图来自自动打完的真实对局 |
-| 按钮样式（选中/推荐/禁用/主操作） | 战斗页 `ui/button_styles.gd ButtonStyles`（`apply()`/`apply_primary()`/`TEXT_DIS`）；选卡页 Night-Lab 样式在 `select_ui.gd` 的 `_style_primary/_style_outline/_apply_card_style/_apply_dice_style`（2026-12-01 重设计后不再共用 `ButtonStyles.apply`），不要复制到战斗页 |
+| 按钮样式（选中/推荐/禁用/主操作） | 战斗页 `ui/button_styles.gd ButtonStyles`（`apply()`/`apply_primary()`/`TEXT_DIS`）；选卡页 Night-Lab 样式在 `select_ui.gd` 的 `_style_primary/_style_outline/_apply_card_style/_apply_dice_style`（2026-12-01 重设计后不再共用 `ButtonStyles.apply`），不要复制到战斗页。两页都按「按钮 instance id + 状态键」缓存已套用状态（`ButtonStyles._applied` / `select_ui._style_applied`）与样式集（`select_ui._style_sets`）：状态未变直接 return，不重套 `add_theme_*_override`（重复主题覆盖是 refresh/选卡刷新的主要开销，2026-12-02 第八轮实测） |
 | 单个骰子的外观/选中态（cell、描边、悬停、提示） | `ui/die_view.gd` DieView：上部无边框 Button + SubViewportContainer（普通 128×150、敌方 96×132）；金色/命定粉色不透明反壳描边（CULL_FRONT，无 additive 发光）；`set_die()` 仅在骰面/选中/锁定变化时 `arm_render`，并调 `DieVisuals.apply_face_label_visibility()` 给未投掷骰显示占位 1、投出后恢复真实刻字；`_apply_rest()` 按投影包围盒居中并按骰型放大正交 size，避免顶尖被裁 |
 | 拖拽选骰（多选/取消） | `battle_ui.gd _on_die_button_down() / _on_die_button_up() / _drag_hit() / _drag_check_at() / _end_die_drag()` + `_die_views`（PVE/LAN 主机/客机共用同一套，不按模式分支）：按下只记起点，滑过另一颗才进入拖拽；起点未选→选择、已选→取消；命定跳过、每颗只处理一次；`_input` 用 `InputEventMouseMotion.position` 命中 `DieView` 视图的 `get_global_rect()`，`_process` 松手/阶段结束兜底；release 后 200ms 抑制 Button 补发的 `pressed`；每滑到新骰子发 LAN `SELECTION` 预览并 refresh |
 | 3D 骰几何/材质/刻字/停骰姿态/灯光 | `ui/die_visuals.gd` DieVisuals（静态缓存；`make_die_instance()` 统一装配网格+逐面刻字；`dice_roll` 演出与静态选骰共用同一套骰体；`add_lighting()` 统一方向光/环境光；`TIER_COLOR[8] = #FDB26B`） |
@@ -290,18 +313,19 @@ game/
 | 我方已选骰块（右下） | `battle.tscn PlayerDiceBlock / PlayerDiceTotal / PlayerDice / PlayerDiceLabel` + `battle_ui.gd _own_selected() / _sync_player_selected_row()` + `_player_views`：提交后显示 `players[0].sel`（过滤已移除曜彩骰、按值排序），5 列 96×132，合计在骰行上方、标题「我方所选」在下方；右缘 1540/底缘 906 与左上敌块镜像；块显示时候选 `DiceRow` 隐藏，新回合 `round_open` 恢复 |
 | 选骰行刷新（池化/增量） | `battle_ui.gd _obtain_view() / _prune_views() / _sync_dice_row() / _sync_enemy_row() / _sync_player_selected_row()` + `_die_views` / `_enemy_views` / `_player_views`（按 Die 对象池化，不重建 SubViewport；创建/清理只走前两个助手）；敌方标题/合计在 `_sync_enemy_row` 维护（合计在骰行下方），我方所选块在 `_sync_player_selected_row` 维护 |
 | 3D 投骰演出 | `ui/dice_roll.gd roll(dice_a, dice_b, quick=false, spread=1.0)`（quick 为重投短版；spread 仅起始页用于放大镜头/摆位，默认 1.0 不影响战斗）；人类/AI 重投走 `battle_ui._animate_roll(picks, idx, true)`，曜彩演出走 `battle_ui._animate_yaocai()`；演出中未投掷骰同样走 `DieVisuals.apply_face_label_visibility()` 显示占位 1，投出后恢复真实刻字 |
-| 效果显示（原关键词图鉴） | `ui/glossary.gd`（`GlossaryPanel.kw_bbcode()` 把任意文本里的效果词变成可点击链接；`open(kw)` 高亮并滚动到该效果，列表行可点击切换；`_fit_to_viewport()` 窄窗收窄；`_scroll_to()` 用官方 `ScrollContainer.ensure_control_visible()`，连续 6 帧等布局完成，底部行贴底完整显示，不再手写 `scroll_vertical`）；`battle_ui._close_glossary()` 在确认/重投/使用曜彩/打开曜彩弹窗/进入战绩页时关闭面板，避免非模态面板盖住后续界面 |
+| 效果显示（原关键词图鉴） | `ui/glossary.gd`（`GlossaryPanel.kw_bbcode()` 把任意文本里的效果词变成可点击链接；`open(kw)` 高亮并滚动到该效果，列表行可点击切换；`_select()` 用 `_row_lit` 只重套高亮发生变化的行，不再每次刷全部 18 行主题覆盖；`_fit_to_viewport()` 窄窗收窄；`_scroll_to()` 用官方 `ScrollContainer.ensure_control_visible()`，连续 6 帧等布局完成，底部行贴底完整显示，不再手写 `scroll_vertical`）；`battle_ui._close_glossary()` 在确认/重投/使用曜彩/打开曜彩弹窗/进入战绩页时关闭面板，避免非模态面板盖住后续界面 |
 | 曜彩六面表 / 使用条件 | `battle_ui.gd _on_yc() / _make_face_cell() / _fit_yc_popup()`；可用性判定 `battle.gd yaocai_usable() / yaocai_reason()` |
-| 选卡界面 | `ui/select_ui.gd`（初始空选/选角自动带推荐/上局恢复 `_ready()/_on_char()/_can_start()`；骰池文案 `_pool_text()`、少年班「攻?」`_atk_text()`、推荐曜彩 `_reco_line()/_refresh_yc()`、化学禁曜彩、主按钮 `_style_primary()`、角色卡 `_make_char_card()/_apply_card_style()`、曜彩按钮 `_apply_dice_style()`；曜彩按钮 44px 高 + 6px 行距、字 20，11 枚 6 行全部在 300px `YcScroll` 内；单机隐藏联机按钮/状态行、按钮为「开始对局」，好友对决进入联机模式才显示「联机设置」/准备按钮与 3 秒倒计时；左上角「返回」回起始页） |
+| 选卡界面 | `ui/select_ui.gd`（初始空选/选角自动带推荐/上局恢复 `_ready()/_on_char()/_can_start()`；骰池文案 `_pool_text()`、少年班「攻?」`_atk_text()`、推荐曜彩 `_reco_line()/_refresh_yc()`、化学禁曜彩、主按钮 `_style_primary()`、角色卡 `_make_char_card()/_apply_card_style()`、曜彩按钮 `_apply_dice_style()`；四个样式函数按状态键缓存样式集与已套用状态（`_style_sets/_style_applied/_style_skip()/_empty_focus()`），状态未变不重套主题覆盖；「开始对局」上方「单挑中科大」`_on_gauntlet/_gauntlet_order`，单机才显示、按选卡顺序跳过自己；曜彩按钮 44px 高 + 6px 行距、字 20，3 列 11 枚 4 行全部在 210px `YcScroll` 内；单机隐藏联机按钮/状态行、按钮为「开始对局」，好友对决进入联机模式才显示「联机设置」/准备按钮与 3 秒倒计时；左上角「返回」回起始页） |
 | 起始页/骰盘/模式入口 | `ui/start_ui.gd` + `scenes/start.tscn`：`_build_dice()`（2 顶刊+2 六面+1 八面）、`_build_tray()`（TRAY_SPREAD 缩放骰盘）、`_roll_showcase()`（`Die.roll(GameRng)` + `DiceRoll.roll(..., spread)`）、`_on_single()/_on_friend()`（都切 select；好友对决置 `GameStateData.lan_prompt`，不再建会话/维护 LAN 浮层） |
 | 开场动画 | `ui/opening.gd` + `scenes/opening.tscn`：`INTRO_FMT` 110 帧 24fps + 4.54s 白光；白光峰值时 `_auto_advance()` 自动淡黑切 `start.tscn`。没有 StartBtn/透明点击层，不加载 162 帧循环、不播开场 BGM；`Video` 仍用 `KEEP_ASPECT_COVERED` 满屏；`qa_time` 仅 QA 锁时间轴；主场景由 `project.godot` 指向 `opening.tscn` |
-| 战斗视觉皮肤 | `scenes/battle.tscn` 的 `Bg`/`Ambient`/`BgDim`/`Vignette`/`Skin`/`Bgm` 与左侧 `RailEChip`/`RoundChip`/`RailPChip`；`ambient_bg.gd` 循环帧顶部区域；`battle_skin.gd` 覆盖战绩面板（显示时立即套皮肤，节点失效跳过）；`bgm.gd` 全曲循环；`RoundLabel` 在 `RoundChip` 内但仍是 `%RoundLabel`。不改战斗节点布局/LAN 逻辑 |
-| 选卡视觉皮肤 | `scenes/select.tscn` 的 `Bg`/`BgDim`/`TopBar`/`CharScroll`/`RightPanel`；`select_ui.gd` 的 `_make_char_card`（4 列 296×226；徽章 54/角色名 20/属性 15+22）/`_apply_card_style`/`_apply_dice_style`/`_style_primary`/`_style_outline`；单机隐藏联机按钮/状态行，联机模式才显示「联机设置」/准备状态；唯一联机浮层运行时构建、好友对决自动打开、Esc 关闭；准备后中央 3 秒倒计时；顶栏「返回」回 start.tscn |
+| 战斗视觉皮肤 | `scenes/battle.tscn` 的 `Bg`/`Ambient`/`BgDim`/`Atmosphere`/`Vignette`/`Skin`/`Bgm` 与左侧 `RailEChip`/`RoundChip`/`RailPChip`；`ambient_bg.gd` 循环帧顶部区域+色彩分级/景深 shader；`battle_atmosphere.gd` 全屏程序化氛围（光斑/尘粒/天幕）与暗角呼吸；`battle_skin.gd` 覆盖战绩面板（显示时立即套皮肤，节点失效跳过）；`bgm.gd` 全曲循环；`RoundLabel` 在 `RoundChip` 内但仍是 `%RoundLabel`。不改战斗节点布局/LAN 逻辑 |
+| 背景氛围与玻璃感（2026-12-02 方向 A） | `battle_atmosphere.gd`（氛围层，战斗/选卡共用）+ `ambient_bg.gd GRADE_CODE`（分级/景深）+ `battle_ui._pad_info_bar()`/`battle_skin._get_style()`（半透+亮边+软阴影玻璃感）+ `die_visuals` 基础材质 rim + `select_ui._start_bg_drift()`（底图呼吸推拉）。氛围层必须在 BgDim 之上，否则加光被压暗层吃掉；gl_compatibility 无屏幕纹理，真模糊不可用。投骰落地冲击环曾加入后按用户反馈删除 |
+| 选卡视觉皮肤 | `scenes/select.tscn` 的 `Bg`/`BgDim`/`TopBar`/`CharScroll`/`RightPanel`；`select_ui.gd` 的 `_make_char_card`（4 列 296×226；徽章 54/角色名 20、长名 16/属性 16+22；「已选」角标在底部属性条下方）/`_apply_card_style`/`_apply_dice_style`/`_style_primary`/`_style_outline`；单机隐藏联机按钮/状态行，联机模式才显示「联机设置」/准备状态；唯一联机浮层运行时构建、好友对决自动打开、Esc 关闭；准备后中央 3 秒倒计时；顶栏「返回」回 start.tscn |
 | 主机地址文案 | `ui/lan_ui.gd LanUi.host_addresses_text()`：起始页与选卡页共用；按 `IP.get_local_interfaces()` 逐网卡列 IPv4/公网 IPv6（2000::/3），VPN/ULA/链路本地单列；去重、过滤 loopback/APIPA，320px 滚动；不要在两处各写一份 |
 | 跨场景传参 | `core/game_state.gd GameStateData.char_id / yc_name`（静态类，不用 autoload） |
 | 随机数 | `core/game_rng.gd GameRng.randi_range() / coin_flip()`（仅 Crypto，无种子通道） |
 | 局域网连接/大厅/断线/再来一局 | `net/lan_session.gd`（`host_game/join_game/set_local_selection/set_local_click_ready/enter_lobby/host_start/request_rematch/close_session`；`host_click_ready/client_click_ready/countdown_active` + 3 秒真实倒计时；`client_lobby_ready` + `can_host_start`；`send_action_ack/send_selection_preview/peer_lost`；`latest_result/last_end_*` 结果补放；大厅断线清理/断线方判负/关闭时先摘除固定 RPC 节点）；协议常量/校验 `net/lan_protocol.gd`（v4 READY/COUNTDOWN/SELECTION；`valid_preview_ids`） |
-| 联机快照/视图置换 | `core/battle.gd snapshot()/restore_snapshot()/_snapshot_die()/_snapshot_ctx()/_swap_log_view()`；`restore_snapshot` 两阶段：先校验骰面/玩家/ctx/stats/hits 类型与引用，全部通过后才复用/创建 Die；Die 稳定 id 在 `core/die.gd`；单测 `tests/lan_state.gd`（含“骰面合法但玩家/ctx 非法不污染”断言） |
+| 联机快照/视图置换 | `core/battle.gd snapshot()/restore_snapshot()/_snapshot_die()/_snapshot_ctx()/_swap_log_view()`；`restore_snapshot` 两阶段：先校验骰面/玩家/ctx/stats/hits/heals 的类型、target/amount 与引用，以及玩家行标量字段类型（`SNAPSHOT_INT_FIELDS/SNAPSHOT_BOOL_FIELDS`，写入阶段复用同一表）、`strength` 项/`face_counts`/`stats.fx` 的嵌套类型，全部通过后才复用/创建 Die；Die 稳定 id 在 `core/die.gd`；单测 `tests/lan_state.gd`（含“骰面合法但玩家/ctx 非法不污染”“hp/布尔标记/重投次数类型非法不污染”“力量项/面数统计/战绩嵌套非法不污染”断言） |
 | 联机战斗编排 | `ui/battle_ui.gd _prepare_lan_battle()/_run_lan_host()/_run_lan_view()/_lan_publish()/_lan_wait_remote()/_lan_apply_remote_action()/_apply_net_snapshot()/_on_lan_result()/_on_rematch()`；60 秒用 `Time.get_ticks_msec()`，不受 `time_scale` 影响；主机 commit 分胜负后仍 settle/round_close（与 PVE 口径一致，`round-1` 战绩才正确），每阶段前清结算大字；客机在 `meta.kind=start/round_open` 清 `_sel`；本地 commit 的快照只在 `_on_confirm()` 发布一次 |
 | 选卡页联机浮层 | `ui/select_ui.gd _build_lan_ui()/_on_lan_host()/_on_lan_join()/_bind_lan_session()/_update_lan_controls()/_sync_local_selection()/_on_lan_game_start()/_lan_start_failed()/_unhandled_input()`（START 负载做数组类型与 `LanProtocol.valid_selection` 校验，Esc 关闭浮层） |
 | 骰子与升级链 | `core/die.gd`（`CHAIN` / `upgrade()` / `is_yaocai()`） |
@@ -310,7 +334,7 @@ game/
 
 改核心逻辑前先查这张表，字段互相牵连（尤其 pending → round 的转换时机）。
 
-> `Battle.hits`（Battle 级字段，不在 player 字典里）：逐次掉血事件 `{target, amount, kind}`，由 `damage()` 唯一写入；`kind` = main/combo/counter/instant/thorns/poison，`amount` = 实际扣血。仅供界面反馈与测试，不影响结算；`battle_ui` 用 `_hit_seen` 记录消费位置，避免重复飘字。
+> `Battle.hits` / `Battle.heals`（Battle 级字段，不在 player 字典里）：`hits` 逐次掉血事件 `{target, amount, kind}`，由 `damage()` 唯一写入；`kind` = main/combo/counter/instant/thorns/poison，`amount` = 实际扣血。`heals` 逐次回血事件 `{target, amount}`，由 `heal(p,n,idx)` 唯一写入，只记实际回血；内部效果/虹吸传明确玩家索引，快照恢复会校验 target/amount。两者仅供界面反馈与测试，不影响结算；`battle_ui` 用 `_hit_seen`/`_heal_seen` 记录消费位置，避免重复飘字。
 
 | 字段 | 含义与生命周期 |
 |---|---|
@@ -363,7 +387,7 @@ game/
 |---|---|---|
 | 受伤被动瞬伤战绩口径 | `battle.gd _eval_on_damaged()` | on_damaged 的所有 fx（含 `instant`）统一走 `apply_fx()`；keywords 断言 `stats[1].fx.instant == 2` |
 | 骇入不跨回合 | `battle.gd round_open()` | 每回合重置 `hack_pending`；`_apply_hacks()` 仍在 settle 内消费 |
-| 投骰计时器生命周期 | `dice_roll.roll()` + `battle_ui._animate_roll()` | 都用帧驱动等待、离开场景树立即返回；不新增 `SceneTreeTimer` |
+| 投骰计时器生命周期 | `dice_roll.roll()` + `battle_ui._animate_roll()` | `dice_roll` 用本节点 `_process` 计时（节点释放即停，无 await 协程恢复）；`_animate_roll` 用真实时间 `Time.get_ticks_msec()+8000` 看门狗并每帧检查 `is_inside_tree()`；不新增 `SceneTreeTimer` |
 | 效果名唯一映射 | `battle_ui.FX_NAMES` | `_fx_text()`/`_fx_name()` 共用；`ui_smoke` 遍历所有 fx 断言有中文名 |
 | 伤害公式唯一实现 | `battle.gd _damage_after_defense()` | 主伤害与连击段共用，洞穿/力场分支只此一处 |
 | 选骰确认唯一判断 | `battle_ui._selection_ready()` + `_sel_ready(sel, need)` | refresh/骰行提示/`_on_confirm`/`_die_lit_fx` 共用；按骰判定的函数不再隐式读全局 `_sel` |
@@ -392,7 +416,7 @@ game/
 | 信息条布局 | `battle.tscn` 的 `EnemyStatus/PlayerStatus` | 状态是 VBox 第三行，不是名字/HP 横排里的子项；长状态不挤 HP 条（`shot.gd` 可目检） |
 | 战绩页可读性 | `battle.tscn SummaryView` + `battle_ui._show_summary()` | 全屏 65% 黑遮罩 + 不透明面板，战斗文字不透出 |
 | 截图工具稳定性 | `tests/shot.gd` | 等人类首个可操作阶段（进攻或防御）直接截图；首次操作前分胜负会换一局（最多 4 次） |
-| 全链验证 | `keywords/sim/ui_play/ui_smoke/ui_start/lan_state/ui_lan_anim/shot` | `pass=1207 fail=0`；sim 12 行无 `Out of bounds`；`UI PLAY DONE`；`UI SMOKE OK`（含拖拽选择/取消）；`UI START OK`；`LAN_STATE OK checks=100`；`UI LAN ANIM OK`（含客机视图拖拽）；shot 七图更新 |
+| 全链验证 | `keywords/sim/ui_play/ui_smoke/ui_start/gauntlet/lan_state/ui_lan_anim/shot` | `pass=1207 fail=0`；sim 12 行无 `Out of bounds`；`UI PLAY DONE`；`UI SMOKE OK`（含拖拽选择/取消、伤害红字/回血蓝字在血条上方、字号 52/44/30px、寿命 1.4s、敌方合计 28px、挑战说明、11 枚曜彩 3 列 4 行/210px、12 张卡完整属性名/少年班攻击条满格/样式状态切换：「已选」角标与曜彩选中描边随改选移动、确认按钮金边与选骰提示颜色随就绪态切换）；`UI START OK`；`GAUNTLET OK`（单挑中科大非法输入/脏顺序/无曜彩学院/高难挑战说明显隐/三行标签/下一场/失效降级）；`LAN_STATE OK checks=122`（含 `hits`/`heals` 与客机 target 置换、玩家行标量类型与 strength/face_counts/stats 嵌套守卫）；`UI LAN ANIM OK`（含客机视图拖拽、客机 HP 飘字 target 置换）；shot 七图更新 |
 
 **审查时不必再报的既有设计取舍**：敌方缩小骰不可点击（光标箭头）、第 1 回合后显示敌方上回合骰、骰下提示玩家 42px（16px 字号）/敌方 36px（13px 字号）、确认按钮选够才可点、战绩页遮罩、`shot.gd` 抓不到投骰翻滚瞬间；P3 AI 的 `choose_reroll` 超池/少年班子集上限/`sum_ge` 估值等是已记录缺口（DESIGN §11），不是本轮回归。
 
@@ -406,7 +430,8 @@ Godot_v4.7.2-stable_win64.exe --headless --path . -s res://tests/sim.gd       # 
 Godot_v4.7.2-stable_win64.exe --headless --path . -s res://tests/ui_play.gd   # 期望 UI PLAY DONE winner=N round=N（time_scale=10，约 5-10s）
 Godot_v4.7.2-stable_win64.exe --headless --path . -s res://tests/ui_smoke.gd  # 期望 UI SMOKE OK（<1s）
 Godot_v4.7.2-stable_win64.exe --headless --path . -s res://tests/ui_start.gd  # 期望 UI START OK（开场自动进起始页/骰盘/好友对决自动浮层/单机同页，约 1-2s）
-Godot_v4.7.2-stable_win64.exe --headless --path . -s res://tests/lan_state.gd # 期望 LAN_STATE OK checks=100 fails=0
+Godot_v4.7.2-stable_win64.exe --headless --path . -s res://tests/gauntlet.gd  # 期望 GAUNTLET OK（单挑中科大脏数据/顺序跳过自己/无曜彩/三行标签/满血/推荐曜彩/下一场/失效降级）
+Godot_v4.7.2-stable_win64.exe --headless --path . -s res://tests/lan_state.gd # 期望 LAN_STATE OK checks=122 fails=0
 Godot_v4.7.2-stable_win64.exe --headless --path . -s res://tests/ui_lan_anim.gd # 期望 UI LAN ANIM OK（客机动画队列，约 1s）
 Godot_v4.7.2-stable_win64.exe --headless --path . -s res://tests/soak.gd      # 期望 SOAK OK games=2000 fails=0（约 5-15s）
 Godot_v4.7.2-stable_win64.exe --headless --path . -s res://tests/fuzz_actions.gd # 期望 FUZZ OK steps≥20000（默认 valid）
@@ -421,9 +446,15 @@ Godot_v4.7.2-stable_win64.exe --path "D:\warrior party\game"        # 开窗游�
 - 控制台打印中文可能乱码（GBK 控制台）：需要读大段中文输出时，让脚本写 UTF-8 文件再用 Read 看。
 - keywords/sim 的期望值会随改动变化（断言数、胜率）；改动后把新数字回写到文档（本文件 §7、DESIGN §11、AGENTS、README、GODOT_GUIDE 五处）。
 
-## 7. 当前进度（2026-12-01）
+## 7. 当前进度（2026-12-02）
 
-- gameplus 视觉合并（2026-12-01）：开场（110 帧原片 + 162 帧乒乓循环）→ `start.tscn`；选卡 Night-Lab 重设计（4 列角色卡 + 右侧曜彩/出战确认面板 + 青光/琥珀按钮 + 退出），保留当前 LAN/单机逻辑；战斗全套视觉（`bg_lab_night` 背景 + 162 帧动态环境 + 暗角 + 深色玻璃信息条/按钮/弹窗 + BGM），所有当前节点/布局/LAN 快照动画不变；起始页保持现状。素材 `game/assets/`（272 JPG + 3 WAV + 1 PNG），主场景 `opening.tscn`，`--import` 276 步；`opening.gd`/`ambient_bg.gd`/`bgm.gd` 有无头 guard。验证链全绿、shot 六图目检、真实双进程 ENet 一局 host `winner=0 round=11` / client `winner=1 round=11`、score `[1,0]`，另走新版选卡页→联机大厅→战斗一局 host `winner=0 round=6` / client `winner=1 round=6`；临时探针/额外截图已删，`gameplus/` 源目录已删除。无规则/数值/联机逻辑改动。
+- 欢迎页/开场视觉（2026-12-02，纯视觉）：欢迎页改 Night-Lab 统一（背景/玻璃骰盘/钢质环/琥珀+青模式卡/版本标签，删自绘霓虹竞技场）；开场先试 VideoGen 生成动画被用户否决，**回退原片 + 轻度调色**（降霓虹饱和/提对比/压高光，不虚化不叠加）；`intro_real/` 与源视频暂保留未引用。ui_start/ui_smoke + 开窗目检通过；待用户开窗验收。
+
+- 视觉方向 A 落地（2026-12-02，纯视觉）：用户经三张同布局概念图选定 Night-Lab 氛围精修。新增 `battle_atmosphere.gd`（战斗/选卡共用程序化氛围层）、`ambient_bg` 分级/景深 shader、BgDim 降压暗、信息条/战绩面板玻璃感、骰子菲涅尔边缘光、选卡底图呼吸推拉（落地冲击环已按用户反馈删除）。全链 + ui_stress 0 泄漏 + shot 七图目检通过；**待用户开窗验收观感**。概念图仅保留 A（`vibe_images/`）。
+
+- 第八轮复查（2026-12-02，提效 + 稳定性，无规则/数值改动）：战斗页 refresh 1903→203µs、选卡 `_refresh_yc` 14898→91µs、角色切换 37164→5992µs、效果显示打开 1377→152µs（样式集/已套用状态按「按钮+状态」缓存，状态未变不重套主题覆盖）；`dice_roll` tween 改绑骰子节点；`restore_snapshot` 补玩家行标量类型校验（lan_state 114）；`_rpc_hello` 补结束/开局门槛；`_reset_round_state()` 收敛开局/重赛重复清空；opening/ambient_bg 补 await 守卫与缺帧 exists 判据。核实不采纳：size_changed lambda 自动断开、快照增量协议（余量充足）。验证链与双进程两局镜像见 §6 与 DESIGN §10 同日条。
+
+- gameplus 视觉合并（2026-12-01）：开场（110 帧原片 + 162 帧乒乓循环）→ `start.tscn`；选卡 Night-Lab 重设计（4 列角色卡 + 右侧曜彩/出战确认面板 + 青光/琥珀按钮 + 退出），保留当前 LAN/单机逻辑；战斗全套视觉（`bg_lab_night` 背景 + 162 帧动态环境 + 暗角 + 深色玻璃信息条/按钮/弹窗 + BGM），所有当前节点/布局/LAN 快照动画不变；起始页保持现状。素材 `game/assets/`（272 JPG + 3 WAV + 1 PNG），主场景 `opening.tscn`，`--import` 276 步；`opening.gd`/`ambient_bg.gd`/`bgm.gd` 有无头 guard。验证链全绿、shot 六图目检、真实双进程 ENet 一局 host `winner=0 round=8` / client `winner=1 round=8`、score `[1,0]`，另走新版选卡页→联机大厅→战斗一局 host `winner=0 round=6` / client `winner=1 round=6`；临时探针/额外截图已删，`gameplus/` 源目录已删除。无规则/数值/联机逻辑改动。
 - 联机模块复查与稳定性收口（2026-12-01）：主机侧大厅/动作/`BATTLE_READY`/再来一局 RPC 统一要求 `handshake_done`（大厅类还要求未开局），半开连接不能推进选角/对局；客机 RESULT 优先采用主机权威 `score`（旧包无 score 才按 winner 累加）；客机开局快照同一 revision 只尝试恢复一次，连续 3 份坏快照以“状态同步失败（快照无效）”收局；RESULT 到达同时结束客机当前人类阶段，异常 winner 不再卡住 `_human_phase`；新回合快照取消上一回合残留的“敌方选骰合计”计时。`lan_state` 当时 85 项（现 100 项）。双进程真实 ENet 全场景（start→select→battle）两局含再来一局：逐快照 `meta/data` 哈希两轮 201/201、110/110 均无差异、客机 revision 连续无缺（163/145、63/103）、每局 3D 投骰 48/48、42/42 与 20/20、30/30 一致、视图置换后的状态签名逐快照一致；开窗双实例截图核对同回合骰面/动画隐藏行/镜像战绩一致；临时探针与截图已删除。无规则/数值改动。主机侧投骰/曜彩/重投的动画快照已统一收敛为 `_lan_publish_anim()`（先隐藏对应骰行、带 anim meta 发布，消除 5 处重复构造）；重构后真实双进程战斗探针一局 `round=14`、动画 35/35、胜负镜像通过（探针已删）。
 - 单机入口（2026-11-30）：（历史口径）起始页「单机游戏」曾置 `GameStateData.single_player=true` 隐藏「局域网联机」按钮；现为单机入口隐藏联机按钮/状态行、好友对决才显示「联机设置」，`single_player` 已删除。
 - 联机动画同步（2026-11-30）：主机在 `roll_phase/roll_yaocai/do_reroll` 后先发布带 `anim/anim_ids/anim_idx/anim_quick` 的快照，再播放 3D 演出；客机 `_apply_net_snapshot()` 隐藏对应骰行并把动画排入 `_lan_anim_queue`，`_run_lan_view()` 串行播放；主机也播放客机阶段的投骰/重投/曜彩动画。客机输入在动画/ACK 前锁定，提交快照 `committer` 让对手提交时两端都显示 0.9 秒敌方合计。客机战斗场景 UI 就绪后发 `BATTLE_READY`，主机收到才开始第一轮；客机收到 RESULT 时先播完已排队动画再收战绩面板（断线/异常仍立即停止）。临时双进程真实对局探针逐段核对 `round/phase/die ids` 一致（16/16、5/5 两局，含 reroll/yaocai），探针已删除。
@@ -437,7 +468,7 @@ Godot_v4.7.2-stable_win64.exe --path "D:\warrior party\game"        # 开窗游�
 - 联机细节复查（2026-11-30）：协议升 v2，客机动作包带 `round`；主机按当前 `round/phase` 校验迟到的 yaocai/reroll/commit；动作队列改在 `_lan_host_phase()` 开始、发布“轮到你”快照前清空，修复快速回包被 `_lan_wait_remote()` 吞掉导致 60 秒超时的竞态；`_reset_peer_after_failure()`/`close_session()` 先置 `_ended` 再关 peer，防关闭时重入断线；客户端 `START/hello_ack/lobby_state/snapshot/action_ack/rematch_*` 均加结束态守卫，晚到快照不覆盖终局，终局后断线保留正常战绩文案；删除未使用的 BYE RPC（此前任意 peer 可在不判负的情况下结束对局）；选卡页 `_ready` 补查已结束/空 `role` 会话，START 场景加载失败结束会话；`%zone` 输入给出明确提示。`lan_state` 54 项；PVE 链全绿；双进程 v2 握手/大厅/START/动作 ACK/再来一局通过（探针已删）。
 - 核心：v1 单机 PVE 全流程可玩；battle.gd 分步 API + 结算时序（KO 后停止、地球攻击后、连击叠加、命定锁定/重投必带）；12 角色/11 曜彩；Crypto。
 - 测试：keywords 36 组 1207（`pass=1207 fail=0`）；sim 792 局；ui_play；ui_smoke；shot 七图（含人类可操作阶段选中态 `shot_dice_selected.png` 与我方提交后右下块 `shot_own_selected.png`）；2026-11-25 新增 soak（2000 局）/ fuzz_actions（2 万步 valid）/ ui_stress（完整 UI 对局 + 场景往返 + 泄漏检查），基线全绿。
-- UI：选卡（空选/推荐曜彩/保留选择）、战斗布局、曜彩六面表、HP 条+掉血飘字、效果显示、窄窗自适应、战绩页（已删折线图）、3D 真骰+重投短动画、选骰界面 3D 化（双方候选骰/敌骰为静态 3D 骰、描边选中、骰下提示；敌方骰行/骰块为玩家行的 96×132 缩小版+提示/总计，2026-11-26 第五轮移到信息条框外名字正下方）；选骰提示、状态栏独立行、确认按已选/需选启用、预期效果居中（2026-11-12 打磨）；2026-11-17 三轮界面打磨（首轮：选卡页选中态金色描边、战绩面板按内容自适应、曜彩弹窗全屏遮罩+点外部关闭、曜彩区滚动条修复；第二轮：选卡页 1280px 居中、主操作按钮金色启用态、选满提示/确认变金、日志「战报｜」前缀、战绩三列表格、Esc 关闭弹窗；第三轮：双方信息栏 20/8px 内边距、按钮长文案双行化使按钮列固定 260px、修复信息栏与确认按钮重叠、日志/玩家条上移修复长被动越出屏幕下缘）；2026-11-26 第五轮：选中金边加粗、DiceTip 上提、敌方骰块移到信息条框外名字正下方（Grid 5 列、第 6 颗换行）；2026-11-27：骰顶裁切修复（投影包围盒居中 + 按骰型放大正交 size）、八面骰主色 #FDB26B、d8/d6 静姿倾角按反馈调整、页面中心选骰合计蓝圈；骰下提示取消面数标注、可能效果浅色/确定生效金色（`_active_fx()` 供预期效果行、`_die_lit_fx()` 逐骰归属）；提示逻辑去重（`_hint_passives()`/`_yaocai_face_fx()`/`_sel_ready()`/`_fx_hint_ok()` 各单一实现，无行为变化）；开局黑块修复（敌方信息条首帧不再按未布局的 `fit_content` 撑高，第一回合投骰期间不再出现中部黑块）；第四轮复查收口（布局判据常量化 `INFO_LAYOUT_MIN_W`、`ui_smoke` 假玩家块恢复真实状态，验证链全绿）；第五轮冗余合并（金色常量收敛到 `GlossaryPanel.GOLD`、`ui_smoke._fake_player()`/`shot._fast_forward()`）+ 官方 `ScrollContainer.ensure_control_visible()` 替换效果显示滚动（用户批准；`ui_smoke` 断言末行完全可见）；第六轮复查微优化（力量混合层标注修正、`_hint_passives` 每帧预计算复用、`set_selected` 去重渲染，无规则/数值改动）；第七轮独立审计（使用曜彩保留已选骰、效果显示自动关闭、力量定义补全、pool/命定/round_le/sum_ge 健壮性，无规则/数值改动）。
+- UI：选卡（空选/推荐曜彩/保留选择）、战斗布局、曜彩六面表、HP 条+伤害/回血飘字、效果显示、窄窗自适应、战绩页（已删折线图）、3D 真骰+重投短动画、选骰界面 3D 化（双方候选骰/敌骰为静态 3D 骰、描边选中、骰下提示；敌方骰行/骰块为玩家行的 96×132 缩小版+提示/总计，2026-11-26 第五轮移到信息条框外名字正下方）；选骰提示、状态栏独立行、确认按已选/需选启用、预期效果居中（2026-11-12 打磨）；2026-11-17 三轮界面打磨（首轮：选卡页选中态金色描边、战绩面板按内容自适应、曜彩弹窗全屏遮罩+点外部关闭、曜彩区滚动条修复；第二轮：选卡页 1280px 居中、主操作按钮金色启用态、选满提示/确认变金、日志「战报｜」前缀、战绩三列表格、Esc 关闭弹窗；第三轮：双方信息栏 20/8px 内边距、按钮长文案双行化使按钮列固定 260px、修复信息栏与确认按钮重叠、日志/玩家条上移修复长被动越出屏幕下缘）；2026-11-26 第五轮：选中金边加粗、DiceTip 上提、敌方骰块移到信息条框外名字正下方（Grid 5 列、第 6 颗换行）；2026-11-27：骰顶裁切修复（投影包围盒居中 + 按骰型放大正交 size）、八面骰主色 #FDB26B、d8/d6 静姿倾角按反馈调整、页面中心选骰合计蓝圈；骰下提示取消面数标注、可能效果浅色/确定生效金色（`_active_fx()` 供预期效果行、`_die_lit_fx()` 逐骰归属）；提示逻辑去重（`_hint_passives()`/`_yaocai_face_fx()`/`_sel_ready()`/`_fx_hint_ok()` 各单一实现，无行为变化）；开局黑块修复（敌方信息条首帧不再按未布局的 `fit_content` 撑高，第一回合投骰期间不再出现中部黑块）；第四轮复查收口（布局判据常量化 `INFO_LAYOUT_MIN_W`、`ui_smoke` 假玩家块恢复真实状态，验证链全绿）；第五轮冗余合并（金色常量收敛到 `GlossaryPanel.GOLD`、`ui_smoke._fake_player()`/`shot._fast_forward()`）+ 官方 `ScrollContainer.ensure_control_visible()` 替换效果显示滚动（用户批准；`ui_smoke` 断言末行完全可见）；第六轮复查微优化（力量混合层标注修正、`_hint_passives` 每帧预计算复用、`set_selected` 去重渲染，无规则/数值改动）；第七轮独立审计（使用曜彩保留已选骰、效果显示自动关闭、力量定义补全、pool/命定/round_le/sum_ge 健壮性，无规则/数值改动）。
 - 2026-11-26 代码整理轮：新增 `ui/button_styles.gd`（选卡/战斗共用按钮样式）；`DieVisuals.make_die_instance()` 共用骰体+刻字装配；`battle_ui._obtain_view()/_prune_views()` 共用玩家/敌方骰行池化；`_phase_passives()` 共用阶段被动过滤；`DieVisuals._cube_faces()` 合并立方骰面表。验证：keywords 1206、sim 12 行、ui_play DONE、ui_smoke OK、soak 2000 局 0 失败、fuzz 20003 步 0 失败、ui_stress 30 局 + 100 次往返 290 项 0 失败 0 泄漏；shot 六图重跑并目检（无布局回归）；无规则/数值改动。
 - 文档：五份文档持续同步；规则见 DESIGN §9、决策日志 §10、待办分级 §11。
 - 2026-11-25 方向调整：云服务/战绩存储暂停（`server/` 原样保留，不删除、不继续投入）；优先级改为 **稳定性 → 局域网 1v1 → AI → 美术**。阶段 0 文档已重排；阶段 1 先建 `soak.gd` / `fuzz_actions.gd` / `ui_stress.gd` 再修 P0；LAN v1 已确认自动发现 + 手动 IP 兜底、昵称、会话胜负统计、再来一局。
@@ -462,9 +493,22 @@ Godot_v4.7.2-stable_win64.exe --path "D:\warrior party\game"        # 开窗游�
 
 ## 8. 踩过的坑（避免重犯）
 
+- **ffmpeg 抽帧序号与选项位置（2026-12-02）**：image2 序列默认从 1 开始，开场按 `intro_%03d.jpg` 从 0 读会缺 intro_000 黑屏；`-start_number 0` 是**输出选项**，必须放在输出文件之前（放输入前报 Option not found）。本机 ffmpeg 已升级 n9.0（`/d/App files/ffmpeg-n9.0-win64-gpl-9.0/bin/ffmpeg.exe`），旧 n8.1.2 路径失效。
+- **开场素材是 baked 像素（2026-12-02）**：原片骰子是全息线框/玻璃骰，改不了像素；要"真实骰子"只能换素材（VideoGen 生成后抽帧）或引擎前景叠加（用户已否决叠加）。换帧源时保留旧目录不覆盖（loop_*.jpg 仍被战斗 ambient 使用）。
+
+- **加光层必须放在压暗层之上（2026-12-02 视觉轮）**：`Atmosphere` 用 blend_add 只加光；若插在 `BgDim` 之下，加的光会被 46–56% 的压暗再吃掉一半，选卡页几乎看不出变化。现顺序 Bg → Ambient → BgDim → Atmosphere → Vignette。改视觉层顺序后必须重跑 shot 目检，不能只看无头断言。
+- **gl_compatibility 没有屏幕纹理（2026-12-02）**：`hint_screen_texture`/BackBufferCopy 真模糊在 Compatibility 渲染器不可用（本机 Intel Arc 用 gl_compatibility）。"真玻璃"只能用半透 bg + 亮描边 + 软阴影近似；不要为模糊切换渲染器。
+- **shot.gd 偶发 PNG 保存占用（2026-12-02 多次复现）**：`Can't save PNG at path ...` 多为 Windows 对刚写过/刚被读取的 png 的瞬时占用（索引/杀毒/读图句柄），重跑一次即成功；不是代码 bug。核对七图时间戳确认全部更新后再目检。
+
+- **主题覆盖是 UI 刷新的主要开销（2026-12-02 第八轮实测）**：`add_theme_stylebox_override/add_theme_color_override` 每次调用都触发主题传播；战斗页 refresh 中 `ButtonStyles.apply_primary` 单项约 826µs、选卡 `_refresh_yc` 约 14.9ms/次。凡随 refresh/状态信号反复调用的样式函数，必须按「按钮+状态」缓存并在状态未变时 return，新建 StyleBox 也按状态键缓存（`ButtonStyles._applied`、`select_ui._style_sets/_style_applied`、`glossary._row_lit`）。改样式后用临时探针计时对比，不要只看截图。
+- **手动 add_child 的场景不是 current_scene（2026-12-02 探针踩坑）**：`change_scene_to_file` 只释放 `current_scene`；测试/探针里 `root.add_child(实例)` 的节点不会被它释放，会残留并继续接收信号。联机双进程探针曾把残留的旧选卡页（`_starting=true`）误认成再来一局的新选卡页，导致准备按钮早退、第二局卡住。探针要么自己回收旧节点，要么改用 `change_scene_to_packed`。
+- **viewport `size_changed` 的 lambda 随实例释放自动断开（2026-12-02 核实，非 bug）**：Godot 4.7 对捕获 self 的 lambda 连接在对象释放时自动解绑（探针连接数 81→0，释放后 emit 无错误）。不要为它补 `_exit_tree` 断开或改方法引用，无收益。
+- **快照体积余量实测（2026-12-02）**：150 局随机 AI 对局最长 27 回合，`var_to_bytes(snapshot())` 最大 6436B@第 21 回合；80 回合上限内远低于 64 KiB，**不需要**增量 hits/heals/log 协议。`snapshot()` 约 42µs/次、`var_to_bytes` 约 29µs/次。
+- **tween 绑到被动画的节点（2026-12-02）**：`dice_roll` 翻滚用 `mi.create_tween()` 而非 `create_tween()`（后者绑在 DiceRoll 上）：下一次 roll 释放旧骰时 tween 随之 kill，避免残留 tween 指向已释放节点（重入/8s 看门狗强制继续路径会出现）。
+
 - **视觉素材在无头模式要跳过（2026-12-01）**：`opening.gd`/`ambient_bg.gd`/`bgm.gd` 在 `DisplayServer.get_name()=="headless"` 时跳过纹理/音频；否则 dummy 渲染器会对 JPG/音频报 `texture_2d_initialize` 错误，且 `AudioStreamWAV`/playback 在退出时泄漏，`ui_smoke`/`ui_stress` 会出现 ObjectDB 泄漏告警。开场必须保留时间轴（不 set_process(false)），否则 ui_start 等不到自动进入起始页；开场/环境背景切场景时还有线程预取在途，`_exit_tree()` 会 `load_threaded_get()` 取回清空。
 - **乒乓 0/161 不是相邻帧（2026-12-01 复核）**：循环序列是 0→…→161→160→…→1→0，0 与 161 是两端、不是首尾相接；缓存淘汰继续用 `absi(k-li) > KEEP`。曾试过 `min(|a-b|, COUNT-|a-b|)` 的环形距离，会在 0/161 附近多留约 30% 帧（约十几 MB 纹理）且无收益，已回退；不要再按“首尾相接”改。
-- **选卡右侧面板宽度只有 522px（2026-12-01）**：联机状态行 `_net_bar` 必须 `AUTOWRAP_WORD_SMART` 且 `max_lines_visible=3`（超出省略）；16 字符昵称 + 双方状态会占两行，极端宽字符最多三行。右侧 `YcScroll` 300px；曜彩按钮 44px 高 + 6px 行距（6 行 294px），11 枚全部可见。选中角色 + 三行联机状态 + 放大字体后 1080p 实测 `PanelBody` 高 810（面板 850），不溢出。改字号/增加状态行/按钮时先跑布局探针或 `shot.gd`，不要把面板撑宽或把 LAN 按钮挤出去。
+- **选卡右侧面板宽约 578px（2026-12-02 可读性轮）**：联机状态行 `_net_bar` 必须 `AUTOWRAP_WORD_SMART` 且 `max_lines_visible=3`（超出省略）；16 字符昵称 + 双方状态会占两行，极端宽字符最多三行。右侧 `YcScroll` 210px；曜彩按钮 3 列、44px 高 + 6px 行距（4 行 194px），11 枚全部可见，省下的高度给出战信息。`InfoLabel` 行距 4、`GauntletHint` 在按钮上方。改字号/增加状态行/按钮时先跑布局探针或 `shot.gd`，不要把面板撑宽或把 LAN 按钮挤出去。
 - **开场画面与点击层必须同用 cover（2026-12-01）**：`opening.tscn` 的 `Video.stretch_mode` 必须是 `STRETCH_KEEP_ASPECT_COVERED`（6），与 `opening.gd _update_overlay()` 的 `max(vp.x/1920, vp.y/1098)` 一致；若改回 `KEEP_ASPECT_CENTERED`（5），16:9 只偏约 10px，非 16:9 窗口会明显错位，烤入按钮点不到。`ui_start` 已加断言；`_update_overlay` 只在视口尺寸变化时重算。
 - **音频退出要显式 stop（2026-12-01）**：`opening.gd` 的 `_audio` 与 `bgm.gd` 在 `_exit_tree()` 调用 `stop()`；否则关闭窗口/退出时 AudioServer 清理顺序可能报 `AudioStreamPlaybackWAV` 泄漏。开场已无 BGM 节点，只有原片音轨。
 - **开场自动进起始页，不做开始按钮（2026-12-01 用户要求）**：`opening.gd` 在 4.54s 白光峰值自动 `change_scene_to_file("res://scenes/start.tscn")`；不要再加 StartBtn/透明点击层。`ui_start.gd` 直接等 Start，不 emit 按钮。
@@ -474,7 +518,7 @@ Godot_v4.7.2-stable_win64.exe --path "D:\warrior party\game"        # 开窗游�
 - GDScript 字典值用 `.get()` 防缺键；`var x := dict.field` 会因 Variant 推断失败，需显式类型。
 - SceneTree 测试脚本的 assert/运行时错误会中断 `_init`，后面的 `quit(0)` 不会执行，进程会挂住（ui_smoke/ui_play 均踩过）；报错后手动结束 Godot 进程。
 - **新测试不要用 `assert`**：release 构建会剥离断言，且 `ui_smoke` 历史上失败时 `quit(0)` 可能执行不到；稳定性测试统一 `_check` 计数 + `quit(1)`。
-- **`SceneTreeTimer` 不属于场景**：旧版 `battle_ui._wait()` 用它，场景切换后计时器仍会 timeout，协程可能在已释放节点上恢复；现改为帧驱动（`await process_frame` + `get_process_delta_time()`，每轮检查 `is_inside_tree()`）。`dice_roll.roll()` 的 2.3s 演出计时也已在 2026-11-27 第三轮改为同一帧驱动写法，并保留 token 防重入。
+- **`SceneTreeTimer` 不属于场景**：旧版 `battle_ui._wait()` 用它，场景切换后计时器仍会 timeout，协程可能在已释放节点上恢复；现改为帧驱动（`await process_frame` + `get_process_delta_time()`，每轮检查 `is_inside_tree()`）。`dice_roll.roll()` 的 2.3s 演出计时在 2026-11-27 第三轮曾改为 `await process_frame` 帧驱动，但 2026-12-02 验收复查实测起始页在投骰中切场景仍会报 `Resumed function 'roll()' after await...`；现改为**本节点 `_process` 累计 elapsed**（节点释放即停、无协程恢复），`_wait_token` 防重入逻辑保留。
 - **`Battle` 公共入口的守卫（2026-11-25）**：`setup` 校验数据并返回 bool；`roll_phase/do_reroll/roll_yaocai/settle/round_close` 均有索引、阶段、骰归属、KO、每回合幂等守卫。`commit_selection` 是例外：KO 后仍接受提交（keywords `_t_ko_commit_stop` 用它验证“被击倒方 commit 不结算效果”），但所有曜彩面/攻防被动/瞬伤效果都由函数内 `winner < 0` 守卫跳过；新增入口照此办理，先用 fuzz invalid 打一遍再补合法链回归。
 - **异步流程必须在每个 await 后检查 `is_inside_tree()`/token**：2026-11-25 已给 `battle_ui` 主协程、投骰看门狗、`dice_roll` 加重入/存活守卫，但新增 await 点仍要自己检查，不能假设节点还活着（`game/scripts` 现有关键入口用 `push_error`/`is_inside_tree`，不用 assert）。
 - **浸泡测试复现不靠种子**：`GameRng` 是 Crypto、无种子且禁止加；失败时记录双方角色/曜彩、动作序列与掷骰结果/快照，用回放复现，不要给 `game_rng.gd` 加 seed。
@@ -485,7 +529,7 @@ Godot_v4.7.2-stable_win64.exe --path "D:\warrior party\game"        # 开窗游�
 - **LAN 再来一局竞态**：客机回到 `select.tscn` 后 `_ready()` 发 `enter_lobby`；主机 `can_host_start()` 同时要求双方选角合法与 `client_lobby_ready=true`，否则 START 可能早于客机绑定 `game_start` 而丢失。`_maybe_start_rematch` 先清 `client_lobby_ready` 再发 REMATCH_GO。
 - **主机侧 RPC 必须过握手（2026-12-01）**：`_rpc_lobby_enter/_rpc_lobby_select/_rpc_battle_ready/_rpc_action/_rpc_rematch_request` 统一要求 `handshake_done`，大厅类还要求 `not game_active`；否则 ENet 已连但未完成 HELLO 的半开连接也能改选角/发动作。新客机连接时还要清空 `client_sel/client_lobby_ready/client_battle_ready`，不能继承上一个连接的大厅状态；改联机 RPC 时先把门槛写进函数首行，再做业务校验。
 - **客机 RESULT 的两件事（2026-12-01）**：比分以主机 `score` 为准（缺失/非法才按 winner 累加）；结果到达时除 `_lan_result_pending` 外还要结束当前人类阶段（`_phase_done=true; _human_active=false`），否则异常 winner（-1）会让 `_human_phase` 一直等 ACK/输入，`_run_lan_view` 无法收面板；晚到的动作 ACK 也不能再恢复输入（`_on_lan_action_ack` 同时检查 `_lan_result_pending`）。
-- **快照体积有余量（2026-12-01 实测）**：随机策略 1500 局中 `Battle.snapshot()` 最大约 6.4 KB（第 16 回合），远低于协议 64 KiB；80 回合上限内不需要裁剪 log/hits，但若未来加入更长日志/更多事件，先复测 `var_to_bytes(snapshot()).size()`。
+- **快照体积有余量（2026-12-01 实测）**：随机策略 1500 局中 `Battle.snapshot()` 最大约 6.4 KB（第 16 回合），远低于协议 64 KiB；80 回合上限内不需要裁剪 log/hits/heals，但若未来加入更长日志/更多事件，先复测 `var_to_bytes(snapshot()).size()`。
 - **快照恢复不能逐帧空转（2026-12-01）**：客机开局同一 revision 只尝试一次（`_lan_boot_rev`），坏快照等更新 revision 再试；连续 3 份恢复失败直接以“状态同步失败（快照无效）”收局，不能静默停留在旧状态继续显示。
 - **联机视觉对称的验证方法（2026-12-01）**：只看终局结果不够；用两个真实进程跑完整场景，逐 revision 记录 `meta/data` 哈希、视图置换后的规范化状态签名（主机固定 [主机,客机]，客机取 [1,0]）、每局 `roller.finished` 次数，并对比客机 revision 是否从 1 连续；再开两个窗口抓同回合骰面/动画/战绩截图目检。探针与截图验证后删除。
 - **LAN 动作队列清空时机（2026-11-30）**：必须在发布“轮到你”快照前清旧意图，不能放在 `_lan_wait_remote()` 里；动作包从协议 v2 起带 `round`，主机按当前 `round/phase` 拒绝迟到包。两端必须同版本，旧客户端在 HELLO 阶段被拒绝。
@@ -499,9 +543,9 @@ Godot_v4.7.2-stable_win64.exe --path "D:\warrior party\game"        # 开窗游�
 - **`RichTextLabel.fit_content` 在宽度未布局时会把最小高度算成上千像素**：`_show_summary()` 与 `_sync_enemy_row()` 都踩过——必须等一帧（`await process_frame`）或先判实际宽度（如 `enemy_passive.size.x >= 100`）再用最小高度，否则面板/信息条会被撑成大黑块（2026-11-27 开局黑块即此因）。
 - **`ScrollContainer.ensure_control_visible()` 要等布局完成才能定位**：效果显示弹窗打开当帧行高/视口未定，`GlossaryPanel._scroll_to()` 连续 6 帧每帧调用一次（连点/关闭用 `_scroll_seq`/`visible` 作废旧滚动协程）；官方实现按实际可见区域滚动，末行贴底完整显示，不要再手写 `scroll_vertical`。`ui_smoke` 断言末行矩形完全位于 `_scroll` 视口内。
 - **状态栏力量可能是混合层**：地球 `strength_set` 写入永久层（`expire=-1`），理实积淀追加「下回合」临时层；判断「（下回合）」标记必须遍历整个 `strength` 数组，不能只看 `strength[0]`（2026-11-27 第六轮修复）。
-- **起始页骰盘不要改战斗投骰参数**：`start_ui` 通过 `DiceRoll.roll(..., spread=1.35)` 放大起始页镜头/摆位，并用 `TRAY_SPREAD` 同步缩放骰盘；战斗调用默认 `spread=1.0`，不要在 `dice_roll.gd` 里写死起始页尺寸。起始页固定 2 顶刊论文 + 2 六面 + 1 八面，点击区域是覆盖整个骰盘的无样式 Button（`focus_mode=NONE`），投骰期间 `mouse_filter=IGNORE` 防重入；叠在按钮上的 `Badge/Legend/Hint` 三个 Label 必须保持 `MOUSE_FILTER_IGNORE`，否则会挡住局部点击。
+- **起始页骰盘不要改战斗投骰参数**：`start_ui` 通过 `DiceRoll.roll(..., spread=TRAY_SPREAD=2.1)` 放大起始页镜头/摆位，并用 `TRAY_SPREAD` 同步缩放骰盘；战斗调用默认 `spread=1.0`，不要在 `dice_roll.gd` 里写死起始页尺寸。起始页固定 2 顶刊论文 + 2 六面 + 1 八面，点击区域是覆盖整个骰盘的无样式 Button（`focus_mode=NONE`），投骰期间 `mouse_filter=IGNORE` 防重入；叠在按钮上的 `Badge/Legend/Hint` 三个 Label 必须保持 `MOUSE_FILTER_IGNORE`，否则会挡住局部点击。
 - **联机会话只在选卡页建立（2026-12-01 统一后）**：起始页两种模式都只切 `select.tscn`，不创建/不保留会话；好友对决只置一次性 `GameStateData.lan_prompt`，由 `select_ui._ready()` 打开浮层，再在浮层内建房/加入。已有会话（再来一局回选卡）仍由 `select_ui` 绑定并 `enter_lobby`。
-- **`restore_snapshot()` 必须两阶段**：先在普通数据上校验骰面/玩家/ctx/stats/hits 的类型、id 引用和值，全部通过后才复用/创建 Die；旧实现边校验边改现有 Die，遇到后面的非法玩家/ctx 会留下“改了一半”的状态（2026-11-30 修复，`lan_state` 有“骰面合法+玩家/ctx 非法不污染”断言）。
+- **`restore_snapshot()` 必须两阶段**：先在普通数据上校验骰面/玩家/ctx/stats/hits 的类型、id 引用和值，全部通过后才复用/创建 Die；嵌套的 `strength` 项（`n/expire` 必须 int）、`face_counts`（int→int）、`stats.fx`（字符串→int）也要校验，否则坏包会在 `strength_total`/`_summary_text` 里裸访问崩溃。旧实现边校验边改现有 Die，遇到后面的非法玩家/ctx 会留下“改了一半”的状态（2026-11-30 修复，`lan_state` 有“骰面合法+玩家/ctx 非法不污染”断言；2026-12-02 补嵌套守卫）。
 - **LAN 主机 commit 分胜负不能提前 break**：`_run_lan_host()` 与 PVE 一样，即使 commit 阶段已 `winner>=0` 也要 `settle()/round_close()`；否则 `battle.round` 不 +1，战绩“总回合数 = round - 1”会少 1（首回合甚至显示 0）。阶段开始前清 `big.text`，新回合/新阶段不残留上一回合结算大字。
 - **客机新回合清本地高亮**：客机的 `_sel` 只在 `_human_phase()` 清，`_apply_net_snapshot()` 收到 `kind=start/round_open` 也要清，否则对手阶段/新回合仍显示上回合已选骰金框。本地 commit 的快照已在 `_on_confirm()` 发布，`_lan_host_phase()` 不要再重复发。
 - **使用曜彩不要清空已选骰**：`_need` 在阶段开始时已确定，追加曜彩骰不会改变它；`_on_yc_use()` 不再 `_sel.clear()`，命定面由随后 `refresh()` 自动补入（2026-11-28 第七轮修，`ui_smoke` 回归）。
@@ -536,9 +580,10 @@ Godot_v4.7.2-stable_win64.exe --path "D:\warrior party\game"        # 开窗游�
 - 界面上「扣血」要用实际值：`Battle.hits[*].amount`、`stats.dmg_taken/dmg_dealt` 均为扣血前后差值；`s.dmg`（横幅「主伤害」）是名义伤害，溢出/不屈时与「共掉血」不同（2026-11-10 起 stats 也改为实际值）。
 - 固定尺寸 + 锚定的弹窗（曜彩/效果显示/战绩面板）在视口宽度小于基准时会溢出：按 `get_viewport_rect()` 收窄后，还要同步处理**内容最小尺寸**（曜彩六面卡固定 170 最小宽度会把弹窗重新顶宽，须按列数降最小宽度或降列）；基准 1080p 尺寸不变（2026-10-25）。
 - 重投 3D 演出：不要调用整轮 `roll` 显示双方骰行，用 `battle_ui._animate_roll(picks, idx, true)` 只滚本次重投的骰（约 1.3s，期间锁输入）；`dice_roll` 的 spec/mesh/material 缓存键必须区分骰型（曜彩按名称），新增骰型/改面表时同步检查，否则标签或颜色会串。
-- 批量掉血飘字要按目标叠放：敌方信息条在屏幕顶部，向上叠会把第二笔顶出屏幕——敌方向下、我方向上（2026-10-25 探针发现）。
+- 批量血量飘字要按目标处理：敌方信息条在屏幕顶部，向上叠会把第二笔顶出屏幕——敌方用较小字号并左右排开，我方从底部向上叠（2026-10-25 探针、2026-12-02 回血/位置收口）。
+- HP 事件流用 `_hit_seen`/`_heal_seen` 游标逐条消费，不要用 `array.slice()` 每帧复制；快照恢复会重建数组，游标越界要回落到 `size()`。`heal()` 的内部调用必须传明确玩家索引（`apply_fx` 的 `holder_idx`、虹吸的攻方索引），否则两名玩家字典相等时 `players.find()` 可能命中错误目标；`restore_snapshot()` 会拒绝非法 hits/heals target/amount。
 - AI 工具的 Grep 偶发漏报（字符串明明存在却 "No matches found"）：换个 pattern 或直接 Read 文件确认；ripgrep 默认不支持 look-behind（`(?<!x)` 会直接报错），需要"排除某前缀"时改为全量匹配再人工筛。
-- 结算横幅有两套口径：`s.dmg`/`s.dmg2` 是结算公式算出的名义伤害（`dmg2` 为所有连击段合计，含洞穿/力场判断），`hp_before - hp_after` 才是守方实际共掉血（可含连击/荆棘自伤/中毒）；展示时不要用一个替代另一个；战绩统计、飘字一律用实际值（2026-11-10 改动，旧「stats 名义口径」约定已废弃）。
+- 结算横幅有两套口径：`s.dmg`/`s.dmg2` 是结算公式算出的名义伤害（`dmg2` 为所有连击段合计，含洞穿/力场判断），`hp_before - hp_after` 才是守方实际共掉血（可含连击/荆棘自伤/中毒）；展示时不要用一个替代另一个；战绩统计、伤害/回血飘字一律用实际值（2026-11-10 改动，旧「stats 名义口径」约定已废弃）。
 - 洞穿/力场/反击的边界：力场只挡非洞穿的主伤害与连击各段；洞穿取攻击值、破力场，且不满足反击的「防御值更大」条件（`settle()` 反击条件必须保留 `not summary.pierce`）；瞬伤/荆棘/中毒不吃力场（2026-11-10 修正，旧实现洞穿仍会触发反击）。
 - 3D 骰面数字用每个面挂 `Label3D`：Label3D 文字面朝本地 +Z，须用「面法线当 +Z、投影 up 当 +Y」构造 Basis；`double_sided=false` 防止背面反字；数字大小按面内切圆半径算（1.35×inradius/字号）。Godot 4.7.2 没有内置正四面体/正八面体/正十二面体 Mesh（只有 `BoxMesh`），d6/曜彩用 `BoxMesh`，其余用精确正多面体顶点生成 `ArrayMesh`；自定义网格必须按 Godot 顺时针正面绕序 `[0,i+1,i]`，否则 `CULL_BACK` 显示的是内壁。数字贴面只沿法线外移 0.0015，单面且开深度测试；d4 逐面预旋转刻字，使该面作为结果面停姿时数字尽量竖直（2026-11-26）。正十二面体面法线由顶点凸包支撑面算法生成（2026-11-11）。
 - KO 后边界：所有扣血/治疗/改点的循环必须逐迭代或逐效果检查 `winner`；commit 瞬伤致死后 `settle()` 仍会先跑跃升/骇入（已加 winner 守卫）；`battle_ui`/`driver` 在攻方 commit 致死后跳过阵亡方防御阶段；`damage()`/`heal()` 对 HP≤0 目标直接返回（2026-11-11）。
@@ -547,10 +592,10 @@ Godot_v4.7.2-stable_win64.exe --path "D:\warrior party\game"        # 开窗游�
 - **`SubViewport.size` 必须与 cell 渲染区一致**（普通 128×108、敌方 96×96）；`SubViewportContainer.stretch=false` 时容器最小尺寸取子视口尺寸，因此尺寸设 0 会被布局压成空白。改 cell 尺寸要同步 SubViewport 与镜头。
 - **静态 3D 骰的裁切**：正交 `size` 不是固定 2.0——`DieView._apply_rest()` 用 `DieVisuals.display_bounds()` 算投影包围盒（含 1.10 选中壳，敌人若被选中也不裁），把 pivot 沿镜头 right/up 移到渲染区正中，并按 `size = max(2.0, max(bbox_h, bbox_w/aspect)/0.94)` 自动放大；d8 上下尖会把 size 顶到约 2.5。改 `display_rotation`/`TIER_RADIUS`/镜头/壳层比例后必须重跑包围盒探针（读 SubViewport alpha 边界，不能只看截图猜）；`FIT_MARGIN=0.94` 同时覆盖悬停 1.04 放大余量。
 - **静姿倾角按骰型而不是一个常量**：`display_rotation()` 由 `_display_tilt_for()` 按面数取倾角（d4 -28°、d6 -14°、d8 -8°、d12 -18°）；改某个骰型的倾角不要动 `_rest_rotation()` 的投骰物理停姿，也不要把 d4 的 -28° 复用到 d8——用户明确要求 d8 结果面接近正视。
-- **中心选骰合计 `SelSum` 与结算共用页面中心**：只在 `_human_active` 或 `_enemy_sum_shown` 时显示；投骰/重投/结算前必须收起，否则会和 `Big` 结算文字重叠。敌方 `p.sel` 必须按 `p.dice` 过滤（曜彩骰移除后仍可能留在 sel），求和统一 `Battle.dice_sum()`。
+- **中心选骰合计 `SelSum` 与结算共用页面中心**：由 `_active_idx`（0=我方/1=对方/-1=无人）决定显隐与蓝/红配色，只在有人选骰且非演出/结算/终局时显示；隐藏分 `_sum_anim_hidden`（投骰/重投/曜彩演出）与 `_sum_phase_hidden`（结算/终局/超时/断线）两态，动画结束只清动画标志。投骰/重投/结算前必须收起，否则会和 `Big` 结算文字重叠。敌方 `p.sel` 必须按 `p.dice` 过滤（曜彩骰移除后仍可能留在 sel），求和统一 `Battle.dice_sum()`。
 - **选中描边壳是 `CULL_FRONT` 不透明反壳**：选中壳放大 1.10、命定壳放大 1.06、只渲染背面，在骰子轮廓外形成描边；骰体本身 `CULL_BACK` + `TRANSPARENCY_DISABLED`。旧实现因自定义网格绕序反了，只能 `CULL_BACK` + 半透明 additive 发光，已废弃；不要再把壳或骰体改成半透明/发光（压暗只改 RGB，alpha 保持 1）。
 - **骰下提示 `RichTextLabel` 的 `mouse_filter` 不能设 `IGNORE`**（否则关键词点不到），点击 3D 骰本体由上部无边框 Button 承担，两者区域不要重叠。
-- **敌方骰块在信息条框外、名字正下方**：`EnemyDiceBlock` 是 root 直系子节点（x = 敌条左 + 20）→ `EnemyDiceHead`（来源标题 + 右侧「总计 N」）+ `EnemyDice`（`GridContainer`，5 列，第 6 颗换行）。每个 DieView 用 `setup_enemy()`（96×132：3D 96×96 + 36px/13px 提示），不可点击；与玩家骰共用 `DieVisuals.display_rotation`/正交镜头（按骰型自动放大 size）/灯光/材质，只是尺寸缩小。信息条只按名字/被动/状态内容收紧，不再为骰块预留高度。块宽上限 884（不越过居中横幅文字）；改列数/尺寸必须同步 `_sync_enemy_row` 的 `block_w`/`block_h` 计算。`en.sel` 在 round_close 后仍可能含已移除的曜彩骰，展示/总计前必须按 `en.dice` 过滤。
+- **敌方骰块在信息条框外、名字正下方**：`EnemyDiceBlock` 是 root 直系子节点（x = 敌条左 + 20）→ `EnemyDiceHead`（来源标题）+ `EnemyDice`（`GridContainer`，5 列，第 6 颗换行）+ 骰行**下方**的 `EnemyDiceTotal`（28px，仅提交后显示）。每个 DieView 用 `setup_enemy()`（96×132：3D 96×96 + 36px/13px 提示），不可点击；与玩家骰共用 `DieVisuals.display_rotation`/正交镜头（按骰型自动放大 size）/灯光/材质，只是尺寸缩小。信息条只按名字/被动/状态内容收紧，不再为骰块预留高度。块宽上限 680（不越过居中横幅文字）；改列数/尺寸必须同步 `_sync_enemy_row` 的 `block_w`/`block_h` 计算。`en.sel` 在 round_close 后仍可能含已移除的曜彩骰，展示/总计前必须按 `en.dice` 过滤。
 - **状态栏必须独立成行**：`EnemyStatus/PlayerStatus` 是信息条 VBox 的第三行（被动下方），不要塞回名字/HP/HP 条所在的 HBox——长状态会把 HP 条挤窄或把文本顶出条外。1080p 下 3 行仍放得下，`shot.gd` 自检可确认。
 - **逐骰提示只有一套条件口径**：`_die_fx_hints()` 用 `AIController.combinations()` 穷举「刚好 need 颗且含全部命定骰」的选择，再用 `Battle.eval_cond()` 判定；新增骰值相关条件时把 `c.t` 加进 `HINT_COND_TYPES` 即可，不要另写近似判断（曾因忽略命定强制入选误报 sum_ge）。当前白名单 `has_pair/pairs_ge/all_eq_value/all_even/all_same`；对子类只标在能凑对的骰下、选中对子即可金；网安 `sum_ge`、地球 `not_all_eq_value`（力量×50%）按用户 2026-11-27 裁决不逐骰标注。
 - **`shot.gd` 现为七图**（`shot_dice_selected.png` 截人类可操作阶段的静态选中态并模拟敌方已提交；`shot_own_selected.png` 截我方提交后右下所选块 + 中心敌方红色骰子点数）：脚本等到人类首个可操作阶段（进攻或防御）直接截图；若人类首次操作前已分胜负则换一局（最多 4 次）。静态七图仍抓不到投骰翻滚瞬间。

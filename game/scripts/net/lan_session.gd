@@ -390,7 +390,9 @@ func status_text() -> String:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_hello(version: int, nick: String) -> void:
-	if not is_host():
+	# 与其他主机 RPC 同口径：已开局/已结束的会话不再接受重复 HELLO，
+	# 否则异常客机重发握手会重置昵称并重播 peer_ready 与大厅广播。
+	if not is_host() or _ended or game_active or finished:
 		return
 	var sender := multiplayer.get_remote_sender_id()
 	if sender <= 1 or sender != client_peer_id:
@@ -673,8 +675,9 @@ func host_start() -> String:
 	game_start.emit(payload)
 	return ""
 
-func _reset_for_game() -> void:
-	game_active = true
+# 开局与重赛共用的对局状态清空（快照/结果/revision/动作序号/准备与就绪标记）。
+# 原先两处各写一份，新增字段时容易漏清一边，故收敛到这里。
+func _reset_round_state() -> void:
 	finished = false
 	_ended = false
 	latest_snapshot = {}
@@ -684,7 +687,6 @@ func _reset_for_game() -> void:
 	last_end_winner = -2
 	snapshot_revision = 0
 	action_seq = 0
-	last_send_error = ""
 	host_rematch_ready = false
 	client_rematch_ready = false
 	_clear_ready_state()
@@ -692,6 +694,11 @@ func _reset_for_game() -> void:
 	client_lobby_ready = false
 	client_battle_ready = false
 	start_payload = {}
+
+func _reset_for_game() -> void:
+	_reset_round_state()
+	game_active = true
+	last_send_error = ""
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_start(payload: Dictionary) -> void:
@@ -938,25 +945,10 @@ func _maybe_start_rematch() -> void:
 # 双方确认再来一局后回到选卡页：清空上一局的选角/状态，防止主机在客机新选择
 # 尚未送达时用旧 client_sel 直接开局；比分保留。
 func _prepare_rematch_lobby() -> void:
+	_reset_round_state()
 	game_active = false
-	finished = false
-	_ended = false
-	host_rematch_ready = false
-	client_rematch_ready = false
-	_clear_ready_state()
-	_stop_countdown_local()
-	client_lobby_ready = false
-	client_battle_ready = false
 	host_sel = {"char_id": "", "yc_name": ""}
 	client_sel = {"char_id": "", "yc_name": ""}
-	start_payload = {}
-	latest_snapshot = {}
-	latest_snapshot_meta = {}
-	latest_result = {}
-	last_end_reason = ""
-	last_end_winner = -2
-	snapshot_revision = 0
-	action_seq = 0
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_rematch_go() -> void:

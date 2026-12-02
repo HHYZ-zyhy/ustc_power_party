@@ -42,11 +42,18 @@ var _countdown_label: Label
 var _countdown_sub: Label
 var _countdown_tick_timer: Timer
 var _countdown_until_msec: int = 0
+# 样式集按状态键缓存：角色卡/曜彩按钮每次刷新都新建 StyleBox 并重套主题覆盖，
+# 实测一次角色切换约 37ms（明显卡顿）。同一状态只构建一次、只套一次。
+var _style_sets := {}
+var _style_applied := {}   # 按钮 instance id -> 上次套用的样式键
+var _focus_empty: StyleBoxEmpty
 
 @onready var chars_grid: GridContainer = %CharsGrid
 @onready var ycs_grid: GridContainer = %YcsGrid
 @onready var info_label: RichTextLabel = %InfoLabel
 @onready var start_btn: Button = %StartBtn
+@onready var gauntlet_btn: Button = %GauntletBtn
+@onready var gauntlet_hint: Label = %GauntletHint
 var glossary: GlossaryPanel
 
 func _flat(bg: Color, border: Color, width: int, radius: int) -> StyleBoxFlat:
@@ -61,21 +68,40 @@ func _flat(bg: Color, border: Color, width: int, radius: int) -> StyleBoxFlat:
 	sb.content_margin_bottom = 8.0
 	return sb
 
+# 状态未变时不重套主题覆盖（每次 add_theme_*_override 都会触发主题传播）
+func _style_skip(b: Button, key: String) -> bool:
+	if _style_applied.get(b.get_instance_id(), "") == key:
+		return true
+	_style_applied[b.get_instance_id()] = key
+	return false
+
+func _empty_focus() -> StyleBoxEmpty:
+	if _focus_empty == null:
+		_focus_empty = StyleBoxEmpty.new()
+	return _focus_empty
+
 # 主操作按钮：琥珀底 + 暖色辉光；禁用时退为暗色
 func _style_primary(b: Button, enabled: bool) -> void:
-	var on := _flat(AMBER, AMBER, 1, 12)
-	on.shadow_color = Color(AMBER.r, AMBER.g, AMBER.b, 0.30)
-	on.shadow_size = 10
-	var hover := _flat(AMBER.lightened(0.12), Color(1.0, 0.86, 0.55), 1, 12)
-	hover.shadow_color = on.shadow_color
-	hover.shadow_size = 10
-	var pressed := _flat(AMBER.darkened(0.14), AMBER, 1, 12)
-	var off := _flat(Color(0.10, 0.11, 0.15), Color(0.21, 0.24, 0.31), 1, 12)
-	b.add_theme_stylebox_override("normal", on if enabled else off)
-	b.add_theme_stylebox_override("hover", hover if enabled else off)
-	b.add_theme_stylebox_override("pressed", pressed if enabled else off)
-	b.add_theme_stylebox_override("disabled", off)
-	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	var key := "primary_on" if enabled else "primary_off"
+	if _style_skip(b, key):
+		return
+	var s: Dictionary = _style_sets.get(key, {})
+	if s.is_empty():
+		var on := _flat(AMBER, AMBER, 1, 12)
+		on.shadow_color = Color(AMBER.r, AMBER.g, AMBER.b, 0.30)
+		on.shadow_size = 10
+		var hover := _flat(AMBER.lightened(0.12), Color(1.0, 0.86, 0.55), 1, 12)
+		hover.shadow_color = on.shadow_color
+		hover.shadow_size = 10
+		s = {"on": on, "hover": hover,
+			"pressed": _flat(AMBER.darkened(0.14), AMBER, 1, 12),
+			"off": _flat(Color(0.10, 0.11, 0.15), Color(0.21, 0.24, 0.31), 1, 12)}
+		_style_sets[key] = s
+	b.add_theme_stylebox_override("normal", s.on if enabled else s.off)
+	b.add_theme_stylebox_override("hover", s.hover if enabled else s.off)
+	b.add_theme_stylebox_override("pressed", s.pressed if enabled else s.off)
+	b.add_theme_stylebox_override("disabled", s.off)
+	b.add_theme_stylebox_override("focus", _empty_focus())
 	var col: Color = Color(0.07, 0.06, 0.03) if enabled else ButtonStyles.TEXT_DIS
 	b.add_theme_color_override("font_color", col)
 	b.add_theme_color_override("font_hover_color", col)
@@ -84,13 +110,20 @@ func _style_primary(b: Button, enabled: bool) -> void:
 
 # 次级操作按钮：暗底 + 全息青描边
 func _style_outline(b: Button) -> void:
-	var normal := _flat(Color(0.055, 0.082, 0.133, 0.85), Color(CYAN.r, CYAN.g, CYAN.b, 0.45), 1, 10)
-	var hover := _flat(Color(0.075, 0.11, 0.17, 0.95), CYAN, 1, 10)
-	var pressed := _flat(Color(0.04, 0.06, 0.10, 1.0), CYAN, 1, 10)
-	b.add_theme_stylebox_override("normal", normal)
-	b.add_theme_stylebox_override("hover", hover)
-	b.add_theme_stylebox_override("pressed", pressed)
-	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	if _style_skip(b, "outline"):
+		return
+	var s: Dictionary = _style_sets.get("outline", {})
+	if s.is_empty():
+		s = {"normal": _flat(Color(0.055, 0.082, 0.133, 0.85), Color(CYAN.r, CYAN.g, CYAN.b, 0.45), 1, 10),
+			"hover": _flat(Color(0.075, 0.11, 0.17, 0.95), CYAN, 1, 10),
+			"pressed": _flat(Color(0.04, 0.06, 0.10, 1.0), CYAN, 1, 10),
+			"off": _flat(Color(0.04, 0.055, 0.086), Color(0.16, 0.18, 0.24), 1, 10)}
+		_style_sets["outline"] = s
+	b.add_theme_stylebox_override("normal", s.normal)
+	b.add_theme_stylebox_override("hover", s.hover)
+	b.add_theme_stylebox_override("pressed", s.pressed)
+	b.add_theme_stylebox_override("disabled", s.off)
+	b.add_theme_stylebox_override("focus", _empty_focus())
 	b.add_theme_color_override("font_color", Color(0.62, 0.86, 0.96))
 	b.add_theme_color_override("font_hover_color", CYAN)
 	b.add_theme_color_override("font_pressed_color", CYAN)
@@ -99,32 +132,40 @@ func _style_outline(b: Button) -> void:
 # 选中卡：青边 + 辉光，并显示右上角「已选」角标
 func _apply_card_style(b: Button, selected: bool) -> void:
 	var accent: Color = b.get_meta("accent", CYAN)
-	var bg := Color(0.052, 0.078, 0.133, 0.90)
-	var border := Color(0.10, 0.16, 0.26)
-	var width := 1
-	if selected:
-		bg = Color(0.06, 0.10, 0.16, 0.96)
-		border = CYAN
-		width = 2
-	var normal := _flat(bg, border, width, 12)
-	var hover := _flat(bg.lightened(0.06), accent, 1, 12)
-	if selected:
-		normal.shadow_color = Color(CYAN.r, CYAN.g, CYAN.b, 0.30)
-		normal.shadow_size = 10
-		hover = _flat(bg.lightened(0.06), CYAN, 2, 12)
-		hover.shadow_color = normal.shadow_color
-		hover.shadow_size = 10
-	var pressed := _flat(bg.darkened(0.10), border, width, 12)
-	b.add_theme_stylebox_override("normal", normal)
-	b.add_theme_stylebox_override("hover", hover)
-	b.add_theme_stylebox_override("pressed", pressed)
-	b.add_theme_stylebox_override("disabled", normal)
-	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	var tag: Variant = b.get_meta("sel_tag", null)
 	if tag is Control and is_instance_valid(tag):
 		(tag as Control).visible = selected
+	# 样式随院系色条与选中态变化，按两者组合缓存
+	var key := "card_%s_%d" % [accent.to_html(), 1 if selected else 0]
+	if _style_skip(b, key):
+		return
+	var s: Dictionary = _style_sets.get(key, {})
+	if s.is_empty():
+		var bg := Color(0.052, 0.078, 0.133, 0.90)
+		var border := Color(0.10, 0.16, 0.26)
+		var width := 1
+		if selected:
+			bg = Color(0.06, 0.10, 0.16, 0.96)
+			border = CYAN
+			width = 2
+		var normal := _flat(bg, border, width, 12)
+		var hover := _flat(bg.lightened(0.06), accent, 1, 12)
+		if selected:
+			normal.shadow_color = Color(CYAN.r, CYAN.g, CYAN.b, 0.30)
+			normal.shadow_size = 10
+			hover = _flat(bg.lightened(0.06), CYAN, 2, 12)
+			hover.shadow_color = normal.shadow_color
+			hover.shadow_size = 10
+		s = {"normal": normal, "hover": hover,
+			"pressed": _flat(bg.darkened(0.10), border, width, 12)}
+		_style_sets[key] = s
+	b.add_theme_stylebox_override("normal", s.normal)
+	b.add_theme_stylebox_override("hover", s.hover)
+	b.add_theme_stylebox_override("pressed", s.pressed)
+	b.add_theme_stylebox_override("disabled", s.normal)
+	b.add_theme_stylebox_override("focus", _empty_focus())
 
-# 角色卡：左侧院系色条 + 徽章 + 名称 + 生命/攻击/防御三条属性
+# 角色卡：左侧院系色条 + 徽章 + 名称 + 生命值/攻击等级/防御等级三条属性
 func _make_char_card(id: String, cfg: Dictionary, accent: Color) -> Button:
 	var b := Button.new()
 	b.text = ""
@@ -160,42 +201,51 @@ func _make_char_card(id: String, cfg: Dictionary, accent: Color) -> Button:
 	var name_lab := Label.new()
 	name_lab.text = str(cfg.name)
 	name_lab.position = Vector2(86, 22)
-	name_lab.size = Vector2(CARD_SIZE.x - 112, 54)
 	name_lab.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	name_lab.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
-	name_lab.add_theme_font_size_override("font_size", 20)
+	# 长院系名在 184px 名称区内降一档字号单行显示，避免自动换行后压住卡片底部的
+	# 「已选」角标，或按整行文字宽度撑出卡片右缘。
+	var name_fs: int = 16 if str(cfg.name).length() > 8 else 20
+	name_lab.autowrap_mode = TextServer.AUTOWRAP_OFF
+	name_lab.clip_text = true
+	name_lab.add_theme_font_size_override("font_size", name_fs)
 	name_lab.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
 	name_lab.mouse_filter = MOUSE_FILTER_IGNORE
+	name_lab.size = Vector2(CARD_SIZE.x - 112, 60)
 	b.add_child(name_lab)
 
 	var stats := VBoxContainer.new()
+	stats.name = "Stats"
 	stats.position = Vector2(26, 88)
 	stats.size = Vector2(CARD_SIZE.x - 52, CARD_SIZE.y - 104)
 	stats.add_theme_constant_override("separation", 2)
 	stats.mouse_filter = MOUSE_FILTER_IGNORE
 	b.add_child(stats)
-	_add_stat_row(stats, "生命", str(cfg.hp), Color(1.0, 0.42, 0.51), clampf(float(cfg.hp) / 36.0, 0.0, 1.0))
-	_add_stat_row(stats, "攻击", _atk_text(cfg), AMBER, clampf(float(cfg.atk) / 8.0, 0.0, 1.0))
-	_add_stat_row(stats, "防御", str(cfg.def), Color(0.37, 0.784, 1.0), clampf(float(cfg.def) / 6.0, 0.0, 1.0))
+	_add_stat_row(stats, "生命值", str(cfg.hp), Color(1.0, 0.42, 0.51), clampf(float(cfg.hp) / 36.0, 0.0, 1.0))
+	# 少年班 atk=0 表示自由选骰（任意 ≥1 颗）；界面按“满格”呈现特殊规则。
+	var atk_frac: float = 1.0 if int(cfg.atk) == 0 else clampf(float(cfg.atk) / 8.0, 0.0, 1.0)
+	_add_stat_row(stats, "攻击等级", _atk_text(cfg), AMBER, atk_frac)
+	_add_stat_row(stats, "防御等级", str(cfg.def), Color(0.37, 0.784, 1.0), clampf(float(cfg.def) / 6.0, 0.0, 1.0))
 
 	var tag_sb := _flat(Color(CYAN.r, CYAN.g, CYAN.b, 0.16), CYAN, 1, 6)
 	tag_sb.content_margin_left = 10.0
 	tag_sb.content_margin_right = 10.0
-	tag_sb.content_margin_top = 3.0
-	tag_sb.content_margin_bottom = 3.0
+	tag_sb.content_margin_top = 2.0
+	tag_sb.content_margin_bottom = 2.0
 	var tag := PanelContainer.new()
 	tag.add_theme_stylebox_override("panel", tag_sb)
 	tag.anchor_left = 1.0
 	tag.anchor_right = 1.0
 	tag.offset_left = -82.0
 	tag.offset_right = -16.0
-	tag.offset_top = 14.0
-	tag.offset_bottom = 44.0
+	# 角标贴卡片底边、放在三条属性条下方，避开长院系名（原先右上角会压住名称右端）。
+	tag.offset_top = CARD_SIZE.y - 22.0
+	tag.offset_bottom = CARD_SIZE.y
 	tag.mouse_filter = MOUSE_FILTER_IGNORE
 	var tag_lab := Label.new()
 	tag_lab.text = "已选"
 	tag_lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	tag_lab.add_theme_font_size_override("font_size", 15)
+	tag_lab.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	tag_lab.add_theme_font_size_override("font_size", 13)
 	tag_lab.add_theme_color_override("font_color", CYAN)
 	tag_lab.mouse_filter = MOUSE_FILTER_IGNORE
 	tag.add_child(tag_lab)
@@ -206,7 +256,11 @@ func _make_char_card(id: String, cfg: Dictionary, accent: Color) -> Button:
 	return b
 
 func _add_stat_row(parent: VBoxContainer, caption: String, value: String, color: Color, frac: float) -> void:
+	# 数据/界面共用同一条进度条：这里统一夹取比例，避免未来数值改动后
+	# 出现负宽或越出卡片右缘的半条。
+	frac = clampf(frac, 0.0, 1.0)
 	var row := VBoxContainer.new()
+	row.set_meta("stat_caption", caption)
 	row.add_theme_constant_override("separation", 2)
 	row.mouse_filter = MOUSE_FILTER_IGNORE
 	var line := HBoxContainer.new()
@@ -214,8 +268,8 @@ func _add_stat_row(parent: VBoxContainer, caption: String, value: String, color:
 	var cap := Label.new()
 	cap.text = caption
 	cap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cap.add_theme_font_size_override("font_size", 15)
-	cap.add_theme_color_override("font_color", Color(0.52, 0.58, 0.69))
+	cap.add_theme_font_size_override("font_size", 16)
+	cap.add_theme_color_override("font_color", Color(0.62, 0.68, 0.79))
 	cap.mouse_filter = MOUSE_FILTER_IGNORE
 	var val := Label.new()
 	val.text = value
@@ -239,43 +293,51 @@ func _add_stat_row(parent: VBoxContainer, caption: String, value: String, color:
 	fill.mouse_filter = MOUSE_FILTER_IGNORE
 	fill.anchor_right = frac
 	fill.anchor_bottom = 1.0
+	fill.set_meta("stat_frac", frac)
 	track.add_child(fill)
 	row.add_child(track)
 	parent.add_child(row)
 
 # 曜彩骰按钮：选中琥珀描边发光；推荐项琥珀字；禁用变暗
 func _apply_dice_style(b: Button, selected: bool, disabled: bool, reco: bool) -> void:
-	var bg := Color(0.055, 0.082, 0.133)
-	var border := Color(0.10, 0.16, 0.26)
-	var width := 1
-	var text: Color = Color(0.80, 0.84, 0.90)
-	if disabled:
-		bg = Color(0.042, 0.055, 0.086)
-		border = Color(0.08, 0.11, 0.17)
-		text = ButtonStyles.TEXT_DIS
-	elif selected:
-		bg = Color(0.16, 0.12, 0.05)
-		border = AMBER
-		width = 2
-		text = AMBER
-	elif reco:
-		text = AMBER
-	var normal := _flat(bg, border, width, 10)
-	if selected:
-		normal.shadow_color = Color(AMBER.r, AMBER.g, AMBER.b, 0.26)
-		normal.shadow_size = 8
-	var hover := _flat(bg.lightened(0.07), border, width, 10)
-	if not disabled and not selected:
-		hover = _flat(bg.lightened(0.07), Color(CYAN.r, CYAN.g, CYAN.b, 0.55), 1, 10)
-	var pressed := _flat(bg.darkened(0.08), border, width, 10)
-	b.add_theme_stylebox_override("normal", normal)
-	b.add_theme_stylebox_override("hover", hover)
-	b.add_theme_stylebox_override("pressed", pressed)
-	b.add_theme_stylebox_override("disabled", normal)
-	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	b.add_theme_color_override("font_color", text)
-	b.add_theme_color_override("font_hover_color", text)
-	b.add_theme_color_override("font_pressed_color", text)
+	var key := "dice_%d%d%d" % [1 if selected else 0, 1 if disabled else 0, 1 if reco else 0]
+	if _style_skip(b, key):
+		return
+	var s: Dictionary = _style_sets.get(key, {})
+	if s.is_empty():
+		var bg := Color(0.055, 0.082, 0.133)
+		var border := Color(0.10, 0.16, 0.26)
+		var width := 1
+		var text: Color = Color(0.80, 0.84, 0.90)
+		if disabled:
+			bg = Color(0.042, 0.055, 0.086)
+			border = Color(0.08, 0.11, 0.17)
+			text = ButtonStyles.TEXT_DIS
+		elif selected:
+			bg = Color(0.16, 0.12, 0.05)
+			border = AMBER
+			width = 2
+			text = AMBER
+		elif reco:
+			text = AMBER
+		var normal := _flat(bg, border, width, 10)
+		if selected:
+			normal.shadow_color = Color(AMBER.r, AMBER.g, AMBER.b, 0.26)
+			normal.shadow_size = 8
+		var hover := _flat(bg.lightened(0.07), border, width, 10)
+		if not disabled and not selected:
+			hover = _flat(bg.lightened(0.07), Color(CYAN.r, CYAN.g, CYAN.b, 0.55), 1, 10)
+		s = {"normal": normal, "hover": hover,
+			"pressed": _flat(bg.darkened(0.08), border, width, 10), "text": text}
+		_style_sets[key] = s
+	b.add_theme_stylebox_override("normal", s.normal)
+	b.add_theme_stylebox_override("hover", s.hover)
+	b.add_theme_stylebox_override("pressed", s.pressed)
+	b.add_theme_stylebox_override("disabled", s.normal)
+	b.add_theme_stylebox_override("focus", _empty_focus())
+	b.add_theme_color_override("font_color", s.text)
+	b.add_theme_color_override("font_hover_color", s.text)
+	b.add_theme_color_override("font_pressed_color", s.text)
 	b.add_theme_color_override("font_disabled_color", ButtonStyles.TEXT_DIS)
 
 func _pool_text(cfg: Dictionary) -> String:
@@ -290,7 +352,7 @@ func _pool_text(cfg: Dictionary) -> String:
 	return "骰池：%s" % "、".join(parts)
 
 func _atk_text(cfg: Dictionary) -> String:
-	return "?" if cfg.atk == 0 else str(cfg.atk)
+	return "?" if int(cfg.atk) == 0 else str(cfg.atk)
 
 func _ready() -> void:
 	# 起始页「好友对决」只置一次性标记；已有会话（再来一局回选卡）也按联机模式处理。
@@ -311,8 +373,8 @@ func _ready() -> void:
 	for yc_name in GameData.YAOCAI.keys():
 		var b := Button.new()
 		b.text = "◇ %s" % yc_name
-		# 11 个曜彩按 2 列排 6 行；44px 行高 + 6px 行距 = 294px，
-		# 落在 300px 滚动区内，最后一枚不需要滚动才能看到。
+		# 11 个曜彩按 3 列排 4 行；44px 行高 + 6px 行距 = 194px，
+		# 落在 210px 滚动区内，最后一枚不需要滚动才能看到；省下的高度给出战信息。
 		b.custom_minimum_size = Vector2(0, 44)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -323,6 +385,10 @@ func _ready() -> void:
 		_yc_btns[yc_name] = b
 	start_btn.pressed.connect(_on_start)
 	_style_primary(start_btn, false)
+	gauntlet_btn.pressed.connect(_on_gauntlet)
+	_style_outline(gauntlet_btn)
+	gauntlet_btn.tooltip_text = "依次挑战其余 %d 个学院 AI；每场重置满血，输任意一场即挑战失败" % maxi(0, GameData.CHARACTERS.size() - 1)
+	gauntlet_hint.text = "高难挑战 · 一命连战其余 %d 个学院 AI（输一场即失败）" % maxi(0, GameData.CHARACTERS.size() - 1)
 	var back_btn := get_node_or_null("%BackBtn") as Button
 	if back_btn != null:
 		back_btn.pressed.connect(_on_back)
@@ -331,6 +397,7 @@ func _ready() -> void:
 	info_label.meta_clicked.connect(func(meta: Variant) -> void: glossary.open(str(meta)))
 	_build_lan_ui()
 	_build_countdown_ui()
+	_start_bg_drift()
 	# 从上一局返回时恢复上次选择；首次启动 GameStateData 为空，保持未选中角色/曜彩
 	if GameStateData.char_id != "" and GameData.CHARACTERS.has(GameStateData.char_id):
 		_sel_char = GameStateData.char_id
@@ -363,6 +430,19 @@ func _ready() -> void:
 	if prompt_lan:
 		_open_lan_panel()
 
+# 静态底图极缓慢的呼吸推拉（28s 一循环、幅度 5%）：让选卡页背景也有深度与生命感；
+# 只缩放 Bg 自身（cover 铺满，放大不会露边），不影响任何布局/输入；无头跳过。
+func _start_bg_drift() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var bg := get_node_or_null("Bg") as Control
+	if bg == null:
+		return
+	bg.pivot_offset = Vector2(960, 540)
+	var tw := create_tween().set_loops()
+	tw.tween_property(bg, "scale", Vector2(1.05, 1.05), 14.0).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw.tween_property(bg, "scale", Vector2(1.0, 1.0), 14.0).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+
 func _refresh_chars() -> void:
 	for k in _char_btns:
 		var b: Button = _char_btns[k]
@@ -373,7 +453,7 @@ func _refresh_chars() -> void:
 		pick.text = "共 %d 位 · 已选 %d" % [GameData.CHARACTERS.size(), 0 if _sel_char == "" else 1]
 
 func _on_char(id: String) -> void:
-	if _selection_locked:
+	if _starting or _selection_locked:
 		return
 	if id == _sel_char:
 		return   # 重复点击已选角色不重置手动改选的曜彩
@@ -389,7 +469,7 @@ func _on_char(id: String) -> void:
 	_sync_local_selection()
 
 func _on_yc(yc_name: String) -> void:
-	if _selection_locked:
+	if _starting or _selection_locked:
 		return
 	if _sel_char == "" or not GameData.CHARACTERS.has(_sel_char):
 		return
@@ -405,7 +485,7 @@ func _on_yc(yc_name: String) -> void:
 func _refresh_yc() -> void:
 	var cfg: Dictionary = GameData.CHARACTERS.get(_sel_char, {})
 	var no_char: bool = cfg.is_empty()
-	var disabled: bool = no_char or cfg.yc == 0
+	var disabled: bool = no_char or int(cfg.yc) == 0
 	var reco: String = "" if no_char else str(cfg.yc_reco)
 	for k in _yc_btns:
 		var b: Button = _yc_btns[k]
@@ -416,11 +496,12 @@ func _refresh_yc() -> void:
 		var selected: bool = not no_char and _sel_yc != "" and k == _sel_yc
 		_apply_dice_style(b, selected, off, not no_char and k == reco)
 
-# Excel H 列推荐（gamedata.yc_reco）：仅展示给玩家参考，不强制
+# Excel H 列推荐（gamedata.yc_reco）：仅展示给玩家参考，不强制。
+# 标签用弱色，名字用纯白，避免彩色名字在深色面板上发灰看不清。
 func _reco_line(cfg: Dictionary) -> String:
 	if cfg.yc_reco == "":
-		return "推荐曜彩骰：无（本院系无曜彩骰）"
-	return "推荐曜彩骰：★%s（不强制）" % cfg.yc_reco
+		return "[color=#7C879B]推荐曜彩骰：无（本院系无曜彩骰）[/color]"
+	return "[color=#7C879B]推荐曜彩骰：[/color][color=#FFFFFF]★%s[/color][color=#7C879B]（不强制）[/color]" % cfg.yc_reco
 
 func _can_start() -> bool:
 	if _sel_char == "" or not GameData.CHARACTERS.has(_sel_char):
@@ -438,11 +519,15 @@ func _update_info() -> void:
 		_update_lan_controls()
 		return
 	var cfg: Dictionary = GameData.CHARACTERS[_sel_char]
-	var head := "已选：%s\n%s\n%s\n%s" % [cfg.name, _pool_text(cfg), cfg.intro, _reco_line(cfg)]
+	# 「已选」单独占一行；角色名/曜彩名用纯白，其余标签保持弱色，避免深色面板上发灰。
+	var head := "[color=#7C879B]已选[/color]\n[color=#FFFFFF][b]%s[/b][/color]\n[color=#C7D2E3]%s[/color]\n[color=#7C879B]角色被动[/color] [color=#B9C5D9]%s[/color]\n%s" % [
+		cfg.name, _pool_text(cfg), cfg.intro, _reco_line(cfg)]
 	if _sel_yc == "" or not GameData.YAOCAI.has(_sel_yc):
-		info_label.text = (GlossaryPanel.kw_bbcode(head + "\n曜彩骰：无"))
+		# 无曜彩角色：上一条推荐行已说明「本院系无曜彩骰」，不再重复占一行。
+		info_label.text = GlossaryPanel.kw_bbcode(head)
 	else:
-		info_label.text = (GlossaryPanel.kw_bbcode(head + "\n曜彩骰：%s（%d 次/局）\n%s" % [_sel_yc, cfg.yc, GameData.YAOCAI[_sel_yc].intro]))
+		info_label.text = (GlossaryPanel.kw_bbcode(head + "\n[color=#7C879B]曜彩骰：[/color][color=#FFFFFF]%s[/color][color=#7C879B]（%d 次/局）[/color]\n[color=#7C879B]曜彩效果[/color] [color=#B8C4D8]%s[/color]" % [
+			_sel_yc, cfg.yc, GameData.YAOCAI[_sel_yc].intro]))
 	_update_lan_controls()
 
 func _build_lan_ui() -> void:
@@ -818,6 +903,7 @@ func _on_lan_game_start(payload: Dictionary) -> void:
 	if not LanProtocol.valid_selection(char_id, yc_name):
 		_lan_start_failed("开局数据无效")
 		return
+	GameStateData.clear_gauntlet()
 	GameStateData.char_id = char_id
 	GameStateData.yc_name = yc_name
 	var err := get_tree().change_scene_to_file("res://scenes/battle.tscn")
@@ -868,6 +954,12 @@ func _update_lan_controls() -> void:
 		_lan_btn.text = "联机设置" if _lan_mode else "局域网联机"
 	if _net_bar != null:
 		_net_bar.visible = _lan_mode
+	if gauntlet_btn != null:
+		# 单机选卡专属入口；联机/好友对决未连接时都不显示，避免误触单机挑战。
+		gauntlet_btn.visible = not _lan_mode and not connected
+		gauntlet_btn.disabled = _starting or not _can_start()
+	if gauntlet_hint != null:
+		gauntlet_hint.visible = gauntlet_btn.visible if gauntlet_btn != null else false
 	if _starting:
 		return
 	if not connected:
@@ -925,6 +1017,37 @@ func _sync_local_selection() -> void:
 		return
 	s.set_local_selection(_sel_char, _sel_yc)
 
+# 单挑中科大：按选卡页的角色展示顺序生成对手列表，并跳过玩家自己。
+# GameData.CHARACTERS 是插入有序字典，和左侧角色卡生成顺序一致。
+func _gauntlet_order() -> Array:
+	var out: Array = []
+	for id in GameData.CHARACTERS.keys():
+		if str(id) != _sel_char:
+			out.append(str(id))
+	return out
+
+# 单挑中科大入口：只在单机、角色/曜彩合法的选卡状态可用；启动后战斗页逐场推进。
+func _on_gauntlet() -> void:
+	if _starting or _lan_mode or not _can_start():
+		return
+	var s: LanSession = LanSession.current
+	if s != null and is_instance_valid(s) and s.role != "":
+		return
+	var order := _gauntlet_order()
+	if not GameStateData.start_gauntlet(_sel_char, _sel_yc, order):
+		info_label.text = "[center]挑战数据无效，请重新选择角色与曜彩[/center]"
+		return
+	_starting = true
+	gauntlet_btn.disabled = true
+	start_btn.disabled = true
+	GameStateData.lan_prompt = false
+	var err: int = get_tree().change_scene_to_file("res://scenes/battle.tscn")
+	if err != OK:
+		_starting = false
+		GameStateData.clear_gauntlet()
+		_update_info()
+		info_label.text = "[center]进入挑战失败（错误码 %d），请重试[/center]" % err
+
 func _on_start() -> void:
 	if _starting or not _can_start():
 		return
@@ -944,12 +1067,15 @@ func _on_start() -> void:
 		return
 	_starting = true
 	start_btn.disabled = true
+	gauntlet_btn.disabled = true
+	GameStateData.clear_gauntlet()
 	GameStateData.char_id = _sel_char
 	GameStateData.yc_name = _sel_yc
 	var err: int = get_tree().change_scene_to_file("res://scenes/battle.tscn")
 	if err != OK:
 		_starting = false
-		start_btn.disabled = false
+		# 与挑战入口共用恢复逻辑：同时恢复「开始对局」和「单挑中科大」按钮。
+		_update_lan_controls()
 		info_label.text = "[center]进入战斗失败（错误码 %d），请重试[/center]" % err
 
 # 选卡页左上角「返回」：结束当前联机会话并回到起始页，不再直接退出游戏。
@@ -959,6 +1085,7 @@ func _on_back() -> void:
 	_starting = true
 	_stop_countdown_ui()
 	GameStateData.lan_prompt = false
+	GameStateData.clear_gauntlet()
 	var s: LanSession = LanSession.current
 	if s != null and is_instance_valid(s):
 		s.close_session()

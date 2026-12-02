@@ -9,7 +9,11 @@ signal finished
 
 var _spawned: Array = []
 var _cam: Camera3D
-var _token: int = 0   # 重入令牌：新一次 roll 开始后，旧协程不得再 emit finished
+var _token: int = 0   # 重入令牌：新一次 roll 开始后，旧等待不得再 emit finished
+var _waiting: bool = false
+var _wait_elapsed: float = 0.0
+var _wait_total: float = 0.0
+var _wait_token: int = 0
 
 func _ready() -> void:
 	var cam := Camera3D.new()
@@ -20,6 +24,7 @@ func _ready() -> void:
 	_cam = cam
 	# 灯光/环境光与静态选骰共用（DieVisuals）
 	DieVisuals.add_lighting(self)
+	set_process(false)   # 只在投骰演出期间启用帧计时
 
 # 骰子少时把镜头推近，单颗曜彩骰也有存在感
 # spread > 1：起始页骰盘用，镜头与骰子摆位一起放大，骰子相对托盘更小、
@@ -55,6 +60,8 @@ static func _sync_angle(d: Die, i: int, salt: int) -> float:
 # 单机/起始页保持原来的 Crypto 随机翻滚。
 func roll(dice_a: Array, dice_b: Array, quick: bool = false, spread: float = 1.0,
 		sync: bool = false) -> void:
+	if not is_inside_tree():
+		return
 	_token += 1
 	var my_token := _token
 	var grng := GameRng.new()
@@ -113,19 +120,29 @@ func roll(dice_a: Array, dice_b: Array, quick: bool = false, spread: float = 1.0
 			var rest := DieVisuals._rest_rotation(d, faces, fi)
 			if quick:
 				turns = Vector3(TAU, TAU, TAU)   # 重投少转一圈，缩短演出
-			var tw := create_tween()
+			# tween 绑到骰子自身：下一次 roll 释放旧骰时随之 kill，
+			# 不会留下指向已释放节点的 tween（重入/看门狗强制继续时会出现）
+			var tw := mi.create_tween()
 			tw.tween_property(mi, "rotation", rest.get_euler() + turns, spin).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-			var tw2 := create_tween()
+			var tw2 := mi.create_tween()
 			tw2.tween_property(mi, "position:y", hop_h, up_t).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
 			tw2.tween_property(mi, "position:y", 0.9, down_t).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
-	# 帧驱动等待：不用 SceneTreeTimer（场景释放后它仍会 timeout，协程可能在已释放节点上恢复）；
-	# get_process_delta_time() 受 Engine.time_scale 影响，压力测试仍可快进
-	var elapsed := 0.0
-	while elapsed < total:
-		if not is_inside_tree():
-			return
-		await get_tree().process_frame
-		elapsed += get_process_delta_time()
-	if my_token != _token or not is_inside_tree():
+	# 用本节点的 _process 做帧计时：节点释放后回调自然停止，不会像 await 帧循环
+	# 那样在已释放实例上恢复并报错；delta 仍受 Engine.time_scale 影响，压力测试可快进。
+	_waiting = true
+	_wait_elapsed = 0.0
+	_wait_total = total
+	_wait_token = my_token
+	set_process(true)
+
+func _process(delta: float) -> void:
+	if not _waiting:
+		return
+	_wait_elapsed += delta
+	if _wait_elapsed < _wait_total:
+		return
+	_waiting = false
+	set_process(false)
+	if _wait_token != _token or not is_inside_tree():
 		return
 	finished.emit()

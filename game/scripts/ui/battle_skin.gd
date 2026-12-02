@@ -30,10 +30,12 @@ func _get_style() -> StyleBoxFlat:
 	if _style != null:
 		return _style
 	_style = StyleBoxFlat.new()
-	_style.bg_color = Color(0.051, 0.078, 0.141, 0.98)
-	_style.border_color = Color(0.11, 0.165, 0.267)
+	_style.bg_color = Color(0.043, 0.066, 0.118, 0.94)
+	_style.border_color = Color(0.22, 0.36, 0.52, 0.95)
 	_style.set_border_width_all(1)
 	_style.set_corner_radius_all(16)
+	_style.shadow_color = Color(0.0, 0.0, 0.0, 0.35)
+	_style.shadow_size = 10
 	_style.content_margin_left = 28.0
 	_style.content_margin_top = 24.0
 	_style.content_margin_right = 28.0

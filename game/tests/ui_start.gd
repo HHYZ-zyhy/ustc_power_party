@@ -93,6 +93,9 @@ func _init() -> void:
 	# 单机模式不再显示联机按钮/联机状态行，右侧按钮仍是「开始对局」
 	assert(not current_scene._lan_btn.visible)
 	assert(not current_scene._net_bar.visible)
+	assert(current_scene.gauntlet_btn.visible)
+	assert(current_scene.gauntlet_hint.visible)
+	assert(current_scene.gauntlet_hint.text.contains("高难挑战"))
 	assert(current_scene.start_btn.text == "开始对局")
 	assert(not current_scene._lan_dim.visible)
 	# 左上角「返回」回到起始页，而不是退出游戏

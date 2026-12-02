@@ -152,6 +152,7 @@ func _make_row(kw: String) -> Control:
 	return row
 
 var _row_styles := {}
+var _row_lit := {}   # kw -> 上次高亮态：只重套发生变化的行，避免每次点击都刷 18 行主题覆盖
 
 func _row_style(highlight: bool) -> StyleBoxFlat:
 	var key := "on" if highlight else "off"
@@ -176,6 +177,9 @@ func _select(kw: String, scroll_to: bool) -> void:
 	_current = kw
 	for k in _rows:
 		var on: bool = (k == kw)
+		if _row_lit.get(k, null) == on:
+			continue
+		_row_lit[k] = on
 		(_rows[k] as PanelContainer).add_theme_stylebox_override("panel", _row_style(on))
 		(_names[k] as Label).add_theme_color_override("font_color", GOLD if on else NAME_NORMAL)
 	if scroll_to and _rows.has(kw):
@@ -186,8 +190,10 @@ func _select(kw: String, scroll_to: bool) -> void:
 func _scroll_to(kw: String, seq: int) -> void:
 	var row: Control = _rows[kw]
 	for i in range(6):
+		if not is_inside_tree():
+			return
 		await get_tree().process_frame
-		if not visible or seq != _scroll_seq:
+		if not is_inside_tree() or not visible or seq != _scroll_seq:
 			return
 		_scroll.ensure_control_visible(row)
 

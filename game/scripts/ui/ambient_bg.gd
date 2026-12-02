@@ -16,6 +16,28 @@ const REGION_H := 515.0
 const KEEP_AHEAD := 12
 const KEEP := 16
 
+# 色彩分级 + 轻微景深：提对比/降饱和/冷调 + 5-tap 模糊，让循环背景退到 UI 后面，
+# 治「背景与前景糊在一起」；模糊半径很小，不损失骰子循环的可读性。
+const GRADE_CODE := """
+shader_type canvas_item;
+uniform float blur_px = 1.5;
+uniform float saturation = 0.80;
+uniform float contrast = 1.10;
+void fragment() {
+	vec2 o = TEXTURE_PIXEL_SIZE * blur_px;
+	vec4 c = texture(TEXTURE, UV) * 0.36
+		+ texture(TEXTURE, UV + vec2(o.x, 0.0)) * 0.16
+		+ texture(TEXTURE, UV - vec2(o.x, 0.0)) * 0.16
+		+ texture(TEXTURE, UV + vec2(0.0, o.y)) * 0.16
+		+ texture(TEXTURE, UV - vec2(0.0, o.y)) * 0.16;
+	float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+	c.rgb = mix(vec3(l), c.rgb, saturation);
+	c.rgb = (c.rgb - 0.5) * contrast + 0.5;
+	c.rgb *= vec3(0.88, 0.97, 1.10);
+	COLOR = c;
+}
+"""
+
 var _textures: Dictionary = {}
 var _requested: Dictionary = {}
 var _shown := -1
@@ -31,6 +53,11 @@ func _ready() -> void:
 		return
 	resized.connect(_layout)
 	_layout()
+	var grade := Shader.new()
+	grade.code = GRADE_CODE
+	var grade_mat := ShaderMaterial.new()
+	grade_mat.shader = grade
+	_video.material = grade_mat
 	var first := ResourceLoader.load(FMT % 0) as Texture2D
 	if first != null:
 		_textures[0] = first
@@ -47,9 +74,12 @@ func _process(delta: float) -> void:
 	var li := _to_index(int(_m))
 	if li != _shown:
 		if not _textures.has(li):
-			var tex := ResourceLoader.load(FMT % li) as Texture2D
-			if tex != null:
-				_textures[li] = tex
+			var path: String = FMT % li
+			# 与 _request 同口径先判存在：缺帧时不要每帧重试同步加载并反复刷错误日志
+			if ResourceLoader.exists(path):
+				var tex := ResourceLoader.load(path) as Texture2D
+				if tex != null:
+					_textures[li] = tex
 		if _textures.has(li):
 			_video.texture = _textures[li]
 			_shown = li

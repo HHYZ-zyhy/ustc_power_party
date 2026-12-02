@@ -3,6 +3,22 @@ extends Control
 # 战斗界面：PVE 人类 = 玩家0、AI = 玩家1；LAN 主机 = 玩家0、客机 = 玩家1（客机视图置换后本地恒为 0）。
 # 异步编排 Battle 的分步 API；LAN 客机不跑权威结算，只应用主机快照。
 
+# 血条飘字的视觉参数集中定义，单机/LAN 主机/LAN 客机共用同一套字号与节奏。
+const HP_DAMAGE_COLOR := Color(1.0, 0.2, 0.15)
+const HP_DAMAGE_FLASH := Color(1.0, 0.25, 0.2)
+const HP_HEAL_COLOR := Color(0.35, 0.78, 1.0)
+const HP_FLOAT_FONT_SIZE := 52
+const HP_FLOAT_FONT_SIZE_KIND := 44
+const HP_FLOAT_FONT_SIZE_ENEMY := 30
+const HP_FLOAT_LIFE := 1.4
+const HP_FLOAT_RISE := 72.0
+const HP_FLOAT_STACK_Y := 60.0
+const HP_FLOAT_STACK_X := 110.0
+const HP_FLOAT_TOP_MARGIN := 4.0
+const HP_FLOAT_OUTLINE := 8
+const HP_FLASH_IN := 0.15
+const HP_FLASH_OUT := 0.45
+
 var battle: Battle
 var rng: GameRng
 var ai: AIController
@@ -57,6 +73,8 @@ var _lan_result_seen: bool = false
 var _mode_label: Label
 var _rematch_btn: Button
 var _rematch_pending: bool = false
+var _gauntlet_mode: bool = false
+var _gauntlet_result_recorded: bool = false
 var lan_action_timeout_ms: int = 60000
 
 @onready var enemy_name: Label = %EnemyName
@@ -115,12 +133,15 @@ var glossary: GlossaryPanel
 var _badge_atk := {}   # idx -> Label：攻等级徽章（被动改等级后需随 refresh 更新）
 var _badge_def := {}   # idx -> Label：防等级徽章
 var _hit_seen: int = 0 # battle.hits 已消费到的位置（每次掉血只飘一次字/闪一次红）
+var _heal_seen: int = 0 # battle.heals 已消费到的位置（每次回血只飘一次蓝色 +N）
 var _die_views := {}   # Die -> DieView：玩家候选行池化，避免每次 refresh 重建 SubViewport
 var _enemy_views := {} # Die -> DieView：敌方骰块（信息条框外）缩小行池化
 var _player_views := {} # Die -> DieView：我方已选骰块（右下，与敌方骰块中心对称）池化
 var _sum_style_own: StyleBoxFlat
 var _sum_style_enemy: StyleBoxFlat
 var _sum_side: int = -1   # 当前中心圆环阵营：0=我方、1=对方；-1=尚未套过样式
+var _tip_state: int = -1   # 选骰提示颜色态：-1 未知 / 0 未选够 / 1 已选够
+var _preview_lit: int = -1 # 预期效果行颜色态：-1 未知 / 0 无效果 / 1 有效果
 var _primary: ButtonStyles
 
 func _ready() -> void:
@@ -142,25 +163,32 @@ func _ready() -> void:
 		_lan = null
 		# 直接运行 battle.tscn 调试时没有选卡结果：统一校验/回退（非法角色→physics，非法曜彩→推荐）
 		GameStateData.sanitize()
-		var ids: Array = GameData.CHARACTERS.keys()
-		if ids.is_empty():
-			_fail_to_select("战斗初始化失败：角色数据为空，正在返回选卡")
-			return
-		var others: Array = ids.duplicate()
-		others.erase(GameStateData.char_id)
-		# 只有一个角色时允许镜像对局，避免 randi_range(0, -1) 越界
-		var ai_id: String = GameStateData.char_id
-		if not others.is_empty():
-			ai_id = str(others[rng.randi_range(0, others.size() - 1)])
-		var ai_cfg: Dictionary = GameData.CHARACTERS[ai_id]
-		var yc_keys: Array = GameData.YAOCAI.keys()
-		var ai_yc: String = ""
-		if int(ai_cfg.yc) > 0 and not yc_keys.is_empty():
-			ai_yc = str(yc_keys[rng.randi_range(0, yc_keys.size() - 1)])
-		if not battle.setup([GameStateData.char_id, ai_id], [GameStateData.yc_name, ai_yc], rng):
-			_fail_to_select("战斗初始化失败：角色/曜彩配置非法，正在返回选卡")
-			return
+		_gauntlet_mode = GameStateData.gauntlet_active
+		if _gauntlet_mode:
+			if not _setup_gauntlet_battle():
+				_fail_to_select("单挑中科大初始化失败：挑战数据无效，正在返回选卡")
+				return
+		else:
+			var ids: Array = GameData.CHARACTERS.keys()
+			if ids.is_empty():
+				_fail_to_select("战斗初始化失败：角色数据为空，正在返回选卡")
+				return
+			var others: Array = ids.duplicate()
+			others.erase(GameStateData.char_id)
+			# 只有一个角色时允许镜像对局，避免 randi_range(0, -1) 越界
+			var ai_id: String = GameStateData.char_id
+			if not others.is_empty():
+				ai_id = str(others[rng.randi_range(0, others.size() - 1)])
+			var ai_cfg: Dictionary = GameData.CHARACTERS[ai_id]
+			var yc_keys: Array = GameData.YAOCAI.keys()
+			var ai_yc: String = ""
+			if int(ai_cfg.yc) > 0 and not yc_keys.is_empty():
+				ai_yc = str(yc_keys[rng.randi_range(0, yc_keys.size() - 1)])
+			if not battle.setup([GameStateData.char_id, ai_id], [GameStateData.yc_name, ai_yc], rng):
+				_fail_to_select("战斗初始化失败：角色/曜彩配置非法，正在返回选卡")
+				return
 	_hit_seen = 0
+	_heal_seen = 0
 	btn_yc.pressed.connect(_on_yc)
 	btn_reroll.pressed.connect(_on_reroll)
 	btn_confirm.pressed.connect(_on_confirm)
@@ -197,8 +225,9 @@ func _ready() -> void:
 	_rematch_btn.pressed.connect(_on_rematch)
 	sum_btn.get_parent().add_child(_rematch_btn)
 	_primary.apply(_rematch_btn, false)
-	sum_stats.add_theme_constant_override("table_h_separation", 28)
-	sum_stats.add_theme_constant_override("table_v_separation", 6)
+	sum_stats.add_theme_constant_override("table_h_separation", 32)
+	sum_stats.add_theme_constant_override("table_v_separation", 10)
+	sum_stats.add_theme_constant_override("line_separation", 3)
 	get_viewport().size_changed.connect(func() -> void:
 		_fit_yc_popup()
 		_fit_sum_panel())
@@ -220,6 +249,8 @@ func _fail_to_select(msg: String) -> void:
 	push_error("battle_ui: " + msg)
 	banner.text = msg
 	big.text = ""
+	if _gauntlet_mode:
+		GameStateData.clear_gauntlet()
 	# 联机初始化失败时不能让对端继续等一个不存在的战斗场景：结束会话后回选卡。
 	if _lan != null and is_instance_valid(_lan):
 		_lan.close_session()
@@ -230,6 +261,27 @@ func _fail_to_select(msg: String) -> void:
 	var err: int = get_tree().change_scene_to_file("res://scenes/select.tscn")
 	if err != OK:
 		banner.text = "返回选卡失败（错误码 %d）" % err
+
+# 单挑中科大：对手顺序与 AI 曜彩都由选卡页/GameStateData 固定，战斗页只按当前下标
+# 取对手；AI 使用该学院的推荐曜彩，玩家保持本轮选定的角色/曜彩（每场 Battle.setup 满血）。
+func _setup_gauntlet_battle() -> bool:
+	# 挑战进度是权威来源；不要依赖可能被调试/外部改写的 char_id/yc_name。
+	if not GameStateData.gauntlet_is_valid():
+		return false
+	var player_id := GameStateData.gauntlet_char_id
+	var player_yc := GameStateData.gauntlet_yc_name
+	var opp_id := GameStateData.gauntlet_current_opponent()
+	if opp_id == "" or opp_id == player_id:
+		return false
+	var cfg: Dictionary = GameData.CHARACTERS.get(opp_id, {})
+	if cfg.is_empty():
+		return false
+	var opp_yc := ""
+	if int(cfg.get("yc", 0)) > 0:
+		opp_yc = str(cfg.get("yc_reco", ""))
+		if opp_yc == "" or not GameData.YAOCAI.has(opp_yc):
+			return false
+	return battle.setup([player_id, opp_id], [player_yc, opp_yc], rng)
 
 func _prepare_lan_battle() -> bool:
 	_lan_host = _lan.is_host()
@@ -270,13 +322,16 @@ func _reconcile_lan_finished() -> void:
 		_lan_end_reason = "联机已结束"
 
 func _setup_mode_ui() -> void:
-	# 单机/联机都显示同一块左上角状态标签（同位置、同字体、同三行），
-	# 保证两种模式的战斗画面布局完全一致；联机时额外带主机/客机昵称与★本地标记。
+	# 单机/联机都显示同一块左上角状态标签（同位置、同字体、同三行）。
+	# 单机/挑战的「我方」已经指明本地玩家，不再重复写 ★=你；
+	# 联机要给两个昵称区分本地/远端，★ 只在此时保留。
 	_mode_label = Label.new()
 	# 左上角可用宽度只到敌方信息条（x=360）；单行长昵称会压住敌方条，
 	# 因此固定 330px 宽、最多三行，昵称上限 16 字符也不会越界。
 	_mode_label.add_theme_font_size_override("font_size", 16)
-	_mode_label.add_theme_color_override("font_color", Color(0.82, 0.84, 0.90))
+	_mode_label.add_theme_color_override("font_color", Color(0.88, 0.91, 0.97))
+	_mode_label.add_theme_color_override("font_outline_color", Color(0.01, 0.02, 0.05, 0.9))
+	_mode_label.add_theme_constant_override("outline_size", 3)
 	_mode_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_mode_label.position = Vector2(20, 12)
 	_mode_label.custom_minimum_size = Vector2(330, 96)
@@ -287,11 +342,17 @@ func _setup_mode_ui() -> void:
 		var host_nick: String = _lan.local_nick if _lan_host else _lan.remote_nick
 		var client_nick: String = _lan.remote_nick if _lan_host else _lan.local_nick
 		# ★ 标本地玩家，避免“（你）”把 16 字符昵称顶到下一行被裁掉。
-		_mode_label.text = "局域网联机（★=你）\n主机：%s%s\n客机：%s%s" % [
+		_mode_label.text = "局域网联机（★ 是你）\n主机：%s%s\n客机：%s%s" % [
 			"★" if _lan_host else "", host_nick,
 			"★" if not _lan_host else "", client_nick]
+	elif _gauntlet_mode:
+		# 固定三行：场次并入标题，避免「第 N/M 场 · 我方：长院系名」换行后
+		# 把第三行敌方名挤出 330×96 的标签并被裁掉。
+		_mode_label.text = "单挑中科大 第 %d/%d 场\n我方：%s\n敌方：%s（AI）" % [
+			GameStateData.gauntlet_index + 1, GameStateData.gauntlet_total(),
+			battle.players[0].cfg.name, battle.players[1].cfg.name]
 	else:
-		_mode_label.text = "单机对战（★=你）\n我方：%s\n敌方：%s（AI）" % [
+		_mode_label.text = "单机对战\n我方：%s\n敌方：%s（AI）" % [
 			battle.players[0].cfg.name, battle.players[1].cfg.name]
 	add_child(_mode_label)
 
@@ -316,6 +377,14 @@ func _pad_info_bar(bar: PanelContainer) -> void:
 	sb.content_margin_right = INFO_PAD_X
 	sb.content_margin_top = INFO_PAD_Y
 	sb.content_margin_bottom = INFO_PAD_Y
+	# 玻璃感：降低不透明度让背景透出来 + 更亮描边 + 软阴影把面板托起
+	# （gl_compatibility 没有屏幕纹理，真模糊不可用，用半透+亮边+阴影近似）
+	if sb is StyleBoxFlat:
+		var f := sb as StyleBoxFlat
+		f.bg_color = Color(0.043, 0.066, 0.118, 0.72)
+		f.border_color = Color(0.22, 0.36, 0.52, 0.95)
+		f.shadow_color = Color(0.0, 0.0, 0.0, 0.35)
+		f.shadow_size = 8
 	bar.add_theme_stylebox_override("panel", sb)
 	bar.clip_contents = true
 
@@ -394,6 +463,7 @@ const INFO_PAD_Y := 8.0
 const ENEMY_BAR_EMPTY_MIN := 120.0
 const ENEMY_BAR_FIT_PAD := 4.0
 const ENEMY_DICE_GAP := 4.0
+const ENEMY_TOTAL_MIN_H := 30.0
 # 信息条布局完成判据：被动 RichTextLabel 宽度低于该值说明首帧布局还没跑，
 # 此时 fit_content 的最小高度会按逐字竖排算成上千像素（不能用来给信息条定高）
 const INFO_LAYOUT_MIN_W := 100.0
@@ -561,7 +631,7 @@ func refresh() -> void:
 	_update_sel_sum()
 	if battle.log.size() > 0:
 		log_line.text = _log_text(battle.log[battle.log.size() - 1])
-	_flush_hits()
+	_flush_hp_events()
 
 # 选骰是否满足确认条件（需选恰好 N 颗；自由选骰至少 1 颗）：按钮/提示/确认/骰下金色共用
 func _selection_ready() -> bool:
@@ -573,15 +643,20 @@ func _sel_ready(sel: Array, need: int) -> bool:
 
 # 候选骰上方的操作提示：明确「3D 骰可直接点」，并实时显示已选/需选数量
 func _update_dice_tip() -> void:
-	if not _human_active:
-		dice_tip.text = ""
-		dice_tip.add_theme_color_override("font_color", DICE_TIP_IDLE)
-		return
-	var need_txt: String = ("需选 %d 颗" % _need) if _need > 0 else "任意数量，至少 1 颗"
-	var sel_ok: bool = _selection_ready()
-	dice_tip.text = "点击骰子选择/取消 · 已选 %d 颗（%s）%s" % [
-		_sel.size(), need_txt, "· 可以确认" if sel_ok else ""]
-	dice_tip.add_theme_color_override("font_color", DICE_TIP_READY if sel_ok else DICE_TIP_IDLE)
+	var txt := ""
+	var state := 0
+	if _human_active:
+		var need_txt: String = ("需选 %d 颗" % _need) if _need > 0 else "任意数量，至少 1 颗"
+		var sel_ok: bool = _selection_ready()
+		txt = "点击骰子选择/取消 · 已选 %d 颗（%s）%s" % [
+			_sel.size(), need_txt, "· 可以确认" if sel_ok else ""]
+		state = 1 if sel_ok else 0
+	if dice_tip.text != txt:
+		dice_tip.text = txt
+	# 颜色只在就绪态切换时重套：每次 refresh 都 add_theme_color_override 会触发主题传播
+	if _tip_state != state:
+		_tip_state = state
+		dice_tip.add_theme_color_override("font_color", DICE_TIP_READY if state == 1 else DICE_TIP_IDLE)
 
 # 敌方已提交的选择里仍在骰池中的骰子（round_close 后 sel 可能含已移除的曜彩骰）；
 # 敌方骰块展示与中心合计共用同一过滤，避免「总计」与中心数字口径不一。
@@ -875,7 +950,7 @@ func _sync_enemy_row(en: Dictionary, shown: Array) -> void:
 			enemy_dice_total.text = total_txt
 		enemy_dice_total.visible = true
 		# 合计移到骰块下方（用户 2026-12-01 口径：对手合计在骰子下方）
-		total_h = maxf(22.0, enemy_dice_total.get_combined_minimum_size().y) \
+		total_h = maxf(ENEMY_TOTAL_MIN_H, enemy_dice_total.get_combined_minimum_size().y) \
 			+ float(enemy_dice_block.get_theme_constant("separation"))
 	else:
 		enemy_dice_total.visible = false
@@ -1033,12 +1108,18 @@ func _refresh_preview() -> void:
 	for t in counts:
 		var n: int = counts[t]
 		triggered.append("连击×%d" % n if t == "连击" and n > 1 else t)
+	var txt: String
+	var lit := 0
 	if triggered.size() > 0:
-		info_label.text = "[center]%s[/center]" % GlossaryPanel.kw_bbcode("预期效果：%s" % "、".join(triggered))
-		info_label.add_theme_color_override("default_color", HINT_FX_LIT)
+		lit = 1
+		txt = "[center]%s[/center]" % GlossaryPanel.kw_bbcode("预期效果：%s" % "、".join(triggered))
 	else:
-		info_label.text = "[center]预期效果：无[/center]"
-		info_label.add_theme_color_override("default_color", HINT_FX_DIM)
+		txt = "[center]预期效果：无[/center]"
+	if info_label.text != txt:
+		info_label.text = txt
+	if _preview_lit != lit:
+		_preview_lit = lit
+		info_label.add_theme_color_override("default_color", HINT_FX_LIT if lit == 1 else HINT_FX_DIM)
 
 # 逐骰效果提示（参照原作：骰子点数下方标注可能出现的效果）
 # 只标注「该骰参与某个刚好 need 颗的选择即可触发」的骰值相关被动；条件判定直接复用
@@ -1244,6 +1325,9 @@ func _run() -> void:
 				_rematch_pending = false
 		var err: int = get_tree().change_scene_to_file("res://scenes/select.tscn")
 		if err == OK:
+			# 切场景成功后再清挑战状态；失败时保留进度，重试「返回选卡」仍可用。
+			if _gauntlet_mode:
+				GameStateData.clear_gauntlet()
 			return
 		_leaving = false
 		sum_title.text = "返回选卡失败（错误码 %d），请再点一次" % err
@@ -1679,9 +1763,11 @@ func _apply_net_snapshot(data: Dictionary, meta: Dictionary, _revision: int) -> 
 	if first:
 		_lan_first_snapshot = false
 		_hit_seen = battle.hits.size()
+		_heal_seen = battle.heals.size()
 		_refresh_static()
 	else:
 		_hit_seen = mini(_hit_seen, battle.hits.size())
+		_heal_seen = mini(_heal_seen, battle.heals.size())
 	# 已发出、尚未收到主机 ACK 的动作不能被快照提前解锁，否则同一阶段可能重复发意图。
 	if _lan_pending_seq == 0:
 		_lan_action_pending = false
@@ -1815,8 +1901,40 @@ func _on_lan_peer_lost(reason: String) -> void:
 		_lan_force_end = true
 		_lan_abort_pending_visuals()
 
+func _on_gauntlet_rematch() -> void:
+	if _leaving:
+		return
+	var restart: bool = GameStateData.gauntlet_cleared or GameStateData.gauntlet_failed
+	var old_idx := GameStateData.gauntlet_index
+	var old_wins := GameStateData.gauntlet_wins
+	var old_cleared := GameStateData.gauntlet_cleared
+	var old_failed := GameStateData.gauntlet_failed
+	var ok: bool = GameStateData.gauntlet_restart() if restart else GameStateData.gauntlet_advance()
+	if not ok:
+		sum_title.text = "挑战进度已结束，请返回选卡"
+		return
+	GameStateData.char_id = GameStateData.gauntlet_char_id
+	GameStateData.yc_name = GameStateData.gauntlet_yc_name
+	_leaving = true
+	_rematch_btn.disabled = true
+	var err: int = get_tree().change_scene_to_file("res://scenes/battle.tscn")
+	if err != OK:
+		_leaving = false
+		_rematch_btn.disabled = false
+		# 切场景失败必须回滚本场推进；重新挑战还要恢复 cleared/failed/wins，
+		# 否则第二次点击会被当成「下一场」而跳过第一个对手。
+		GameStateData.gauntlet_index = old_idx
+		if restart:
+			GameStateData.gauntlet_wins = old_wins
+			GameStateData.gauntlet_cleared = old_cleared
+			GameStateData.gauntlet_failed = old_failed
+		sum_title.text = "进入下一场失败（错误码 %d），请再点一次" % err
+
 func _on_rematch() -> void:
 	if _rematch_pending or _leaving or not is_inside_tree():
+		return
+	if _gauntlet_mode:
+		_on_gauntlet_rematch()
 		return
 	if _lan == null:
 		# 单机「再来一局」：沿用当前角色/曜彩重开一局，与联机按钮同文案、
@@ -1860,6 +1978,50 @@ func _on_lan_rematch_go() -> void:
 		_leaving = false
 		sum_title.text = "返回选卡失败（错误码 %d），请再点一次" % err
 
+# 单挑中科大的单场结算：记录一次结果（防重复调用），并返回标题/按钮所需进度。
+func _gauntlet_summary_data() -> Dictionary:
+	# 挑战状态在战斗中被清空/破坏时不要显示「第 1/0 场」：降级为只可返回选卡。
+	if not GameStateData.gauntlet_is_valid():
+		return {"invalid": true, "total": 0, "index": 0, "win": false,
+			"wins": 0, "cleared": false, "failed": false}
+	var total := GameStateData.gauntlet_total()
+	var idx := clampi(GameStateData.gauntlet_index, 0, maxi(0, total - 1))
+	var win: bool = battle.winner == 0
+	if not _gauntlet_result_recorded:
+		_gauntlet_result_recorded = true
+		if win:
+			GameStateData.gauntlet_record_win()
+		else:
+			GameStateData.gauntlet_record_loss()
+	return {
+		"total": total, "index": idx, "win": win,
+		"wins": GameStateData.gauntlet_wins,
+		"cleared": GameStateData.gauntlet_cleared,
+		"failed": GameStateData.gauntlet_failed,
+	}
+
+# 单挑中科大的总结按钮：下一场是主操作；失败/通关后提供重新挑战，返回选卡始终保留。
+func _setup_gauntlet_summary_buttons(g: Dictionary) -> void:
+	sum_btn.text = "返回选卡"
+	_primary.apply_primary(sum_btn, true)
+	if _rematch_btn == null:
+		return
+	if bool(g.get("invalid", false)):
+		_rematch_btn.visible = false
+		_rematch_btn.disabled = true
+		_rematch_pending = false
+		return
+	_rematch_btn.visible = true
+	_rematch_btn.disabled = false
+	_rematch_pending = false
+	if bool(g.win) and not bool(g.cleared) and not bool(g.failed):
+		_rematch_btn.text = "下一场"
+		_primary.apply_primary(_rematch_btn, true)
+		_primary.apply(sum_btn, false)
+	else:
+		_rematch_btn.text = "重新挑战"
+		_primary.apply(_rematch_btn, false)
+
 func _show_summary() -> void:
 	_hide_yc_popup()
 	_close_glossary()
@@ -1887,6 +2049,21 @@ func _show_summary() -> void:
 		title += "\n%s" % _lan_end_reason
 	else:
 		title += "\n正常结束" if battle.winner >= 0 else "\n对局中断"
+	var g := {}
+	if _gauntlet_mode:
+		g = _gauntlet_summary_data()
+		if bool(g.get("invalid", false)):
+			title = "单挑中科大：挑战数据已失效\n请返回选卡重新开始"
+		elif bool(g.win):
+			if bool(g.cleared):
+				title = "单挑中科大：通关！\n已击败全部 %d 个学院" % int(g.total)
+			else:
+				var next_name := GameStateData.gauntlet_opponent_name_at(int(g.index) + 1)
+				title = "挑战继续：第 %d/%d 场胜利\n下一场：%s（AI）" % [
+					int(g.index) + 1, int(g.total), next_name]
+		else:
+			title = "单挑中科大：挑战失败\n第 %d/%d 场止步" % [
+				int(g.index) + 1, int(g.total)]
 	sum_title.text = title
 	# 单机/联机共用同一个结算页按钮文案；联机返回选卡仍会结束本次会话。
 	sum_btn.text = "返回选卡"
@@ -1897,7 +2074,9 @@ func _show_summary() -> void:
 		title_color = Color(1.0, 0.4, 0.35)
 	sum_title.add_theme_color_override("font_color", title_color)
 	sum_stats.text = (GlossaryPanel.kw_bbcode(_summary_text()))
-	if _rematch_btn != null:
+	if _gauntlet_mode:
+		_setup_gauntlet_summary_buttons(g)
+	elif _rematch_btn != null:
 		_rematch_btn.visible = _lan == null or _lan.can_rematch()
 		_rematch_btn.disabled = false
 		_rematch_btn.text = "再来一局"
@@ -2039,18 +2218,19 @@ func _animate_roll(dice: Array, idx: int, quick: bool = false, sync: bool = fals
 		roller.roll(dice, [], quick, 1.0, sync)
 	else:
 		roller.roll([], dice, quick, 1.0, sync)
-	# 看门狗：dice_roll 异常/信号丢失时不能让整个回合永久等待
-	var elapsed := 0.0
-	while not _roll_done and elapsed < 8.0:
+	# 看门狗：dice_roll 异常/信号丢失时不能让整个回合永久等待。
+	# 用真实时间而非缩放 delta：ui_stress 的 time_scale=60 下单帧 delta 可能 >8，
+	# 会把正常演出误判成超时（2026-12-02 复查实测）。
+	var deadline := Time.get_ticks_msec() + 8000
+	while not _roll_done and Time.get_ticks_msec() < deadline:
 		if not is_inside_tree():
 			if is_instance_valid(roller) and roller.finished.is_connected(_roll_cb):
 				roller.finished.disconnect(_roll_cb)
 			return false
 		await get_tree().process_frame
-		elapsed += get_process_delta_time()
 	if not is_inside_tree():
 		return false
-	if roller.finished.is_connected(_roll_cb):
+	if is_instance_valid(roller) and roller.finished.is_connected(_roll_cb):
 		roller.finished.disconnect(_roll_cb)
 	if not _roll_done:
 		push_warning("battle_ui: 投骰演出超时，强制继续")
@@ -2319,6 +2499,10 @@ func _summary_text() -> String:
 	if _lan != null:
 		lines.append("[color=#9aa0ad]本次会话：主机 %d 胜 － 客机 %d 胜[/color]" % [
 			_lan.host_wins, _lan.client_wins])
+	if _gauntlet_mode and GameStateData.gauntlet_active:
+		lines.append("[color=#9aa0ad]单挑中科大：第 %d/%d 场 · 已胜 %d 场[/color]" % [
+			GameStateData.gauntlet_index + 1, GameStateData.gauntlet_total(),
+			GameStateData.gauntlet_wins])
 	return "\n".join(lines)
 
 func _fx_name(op: String) -> String:
@@ -2567,40 +2751,92 @@ func _on_confirm() -> void:
 	if _lan_host:
 		_lan_publish("commit", {"active": -1, "phase": _phase, "committer": 0})
 
-# 掉血反馈：Battle.damage() 每次扣血都往 battle.hits 记一笔，refresh 时消费新增事件。
-# 主伤害/连击/反击/瞬伤/荆棘/中毒共用同一套闪红+飘字，非主伤害额外标注来源
-# （此前只有 settle 的主伤害/连击/反击有反馈，瞬伤/荆棘/中毒掉血完全看不到原因）
-func _flush_hits() -> void:
-	if battle == null or _hit_seen >= battle.hits.size():
-		return
-	var batch: Array = battle.hits.slice(_hit_seen)
-	_hit_seen = battle.hits.size()
-	var stack := [0, 0]
-	for h in batch:
-		var idx: int = int(h.target)
-		_damage_feedback(idx, int(h.amount), str(h.kind), stack[idx])
+# 血量反馈：Battle.damage()/heal() 每次扣血/回血都记一笔事件，refresh 时消费新增部分。
+# 消费一条 HP 事件流（hits 或 heals）中尚未处理的部分，返回新的游标。
+# 不复制数组，避免每次 refresh 都为剩余事件分配 slice；stack 由两条流共用，
+# 保证同一角色同时掉血/回血时数字不会叠在同一位置。
+func _flush_hp_stream(events: Array, seen: int, stack: Array, is_heal: bool) -> int:
+	var total: int = events.size()
+	if seen >= total:
+		return total
+	for i in range(seen, total):
+		var raw: Variant = events[i]
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var ev: Dictionary = raw
+		var idx: int = int(ev.get("target", -1))
+		var amount: int = int(ev.get("amount", 0))
+		if idx < 0 or idx >= stack.size() or amount <= 0:
+			continue
+		if is_heal:
+			_heal_feedback(idx, amount, stack[idx])
+		else:
+			_damage_feedback(idx, amount, str(ev.get("kind", "")), stack[idx])
 		stack[idx] += 1
+	return total
+
+# 伤害涵盖主伤害/连击/反击/瞬伤/荆棘/中毒（hits），回血涵盖治愈/吸血等（heals）；
+# 两种数字都飘在角色血条上方：伤害红字 -N，回血蓝字 +N，来源用后缀标注。
+func _flush_hp_events() -> void:
+	if battle == null:
+		return
+	var stack := [0, 0]
+	_hit_seen = _flush_hp_stream(battle.hits, _hit_seen, stack, false)
+	_heal_seen = _flush_hp_stream(battle.heals, _heal_seen, stack, true)
+
+func _flash_hp_label(idx: int, color: Color) -> void:
+	var lbl: Label = enemy_hp if idx == 1 else player_hp
+	var tw := create_tween()
+	tw.tween_property(lbl, "modulate", color, HP_FLASH_IN)
+	tw.tween_property(lbl, "modulate", Color.WHITE, HP_FLASH_OUT)
 
 func _damage_feedback(idx: int, amount: int, kind: String, stack: int) -> void:
 	if amount <= 0:
 		return
-	var lbl: Label = enemy_hp if idx == 1 else player_hp
-	var tw := create_tween()
-	tw.tween_property(lbl, "modulate", Color(1.0, 0.25, 0.2), 0.15)
-	tw.tween_property(lbl, "modulate", Color.WHITE, 0.45)
 	var kind_txt: String = HIT_KIND_TEXT.get(kind, "")
+	var txt: String = ("-%d" % amount) + ("" if kind_txt == "" else " %s" % kind_txt)
+	_flash_hp_label(idx, HP_DAMAGE_FLASH)
+	_spawn_hp_float(idx, txt, HP_DAMAGE_COLOR,
+		HP_FLOAT_FONT_SIZE if kind_txt == "" else HP_FLOAT_FONT_SIZE_KIND, stack)
+
+func _heal_feedback(idx: int, amount: int, stack: int) -> void:
+	if amount <= 0:
+		return
+	_flash_hp_label(idx, HP_HEAL_COLOR)
+	_spawn_hp_float(idx, "+%d" % amount, HP_HEAL_COLOR, HP_FLOAT_FONT_SIZE, stack)
+
+# 在角色血条上方生成飘字：敌方血条在屏幕顶部，同批多笔向下错开避免出屏；
+# 我方在底部则向上错开。数字先居中在血条正上方，再向上飘并淡出。
+func _spawn_hp_float(idx: int, text: String, color: Color, font_size: int, stack: int) -> void:
+	var bar: ProgressBar = enemy_hp_bar if idx == 1 else player_hp_bar
 	var f := Label.new()
-	f.text = ("-%d" % amount) + ("" if kind_txt == "" else " %s" % kind_txt)
-	f.add_theme_font_size_override("font_size", 40 if kind_txt == "" else 34)
-	f.add_theme_color_override("font_color", Color(1.0, 0.2, 0.15))
+	f.text = text
+	f.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var fs: int = mini(font_size, HP_FLOAT_FONT_SIZE_ENEMY) if idx == 1 else font_size
+	f.add_theme_font_size_override("font_size", fs)
+	f.add_theme_color_override("font_color", color)
 	f.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.9))
-	f.add_theme_constant_override("outline_size", 6)
+	f.add_theme_constant_override("outline_size", HP_FLOAT_OUTLINE)
 	add_child(f)
-	# 敌方血条在屏幕顶部：同批多笔掉血向下叠，避免第二笔被顶出屏幕；我方在底部则向上叠
-	var dir: float = 1.0 if idx == 1 else -1.0
-	f.global_position = lbl.global_position + Vector2(lbl.size.x + 12, -14.0 + dir * 46.0 * float(stack))
+	f.size = f.get_combined_minimum_size()
+	var x: float = bar.global_position.x + (bar.size.x - f.size.x) * 0.5
+	var y: float = bar.global_position.y - f.size.y - 10.0
+	if idx == 1:
+		# 敌方条贴着屏幕上沿：缩一号字、贴着顶边排开，避免数字被裁或盖住血条。
+		y = maxf(HP_FLOAT_TOP_MARGIN, y)
+		if stack > 0:
+			var side: float = -1.0 if stack % 2 == 1 else 1.0
+			x += side * float((stack + 1) / 2) * HP_FLOAT_STACK_X
+			var vp_w: float = get_viewport().get_visible_rect().size.x
+			x = clampf(x, 8.0, vp_w - f.size.x - 8.0)
+	else:
+		y -= HP_FLOAT_STACK_Y * float(stack)
+	f.global_position = Vector2(x, y)
 	var tf := create_tween()
 	tf.set_parallel(true)
-	tf.tween_property(f, "global_position:y", f.global_position.y - 56, 0.9)
-	tf.tween_property(f, "modulate:a", 0.0, 0.9)
+	var target_y: float = f.global_position.y - HP_FLOAT_RISE
+	if idx == 1:
+		target_y = maxf(HP_FLOAT_TOP_MARGIN, target_y)   # 顶部敌方条没有足够上边距，至少留在屏幕内
+	tf.tween_property(f, "global_position:y", target_y, HP_FLOAT_LIFE)
+	tf.tween_property(f, "modulate:a", 0.0, HP_FLOAT_LIFE)
 	tf.chain().tween_callback(f.queue_free)
