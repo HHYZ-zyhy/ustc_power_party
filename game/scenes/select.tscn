@@ -1,9 +1,10 @@
-[gd_scene load_steps=9 format=3]
+[gd_scene load_steps=10 format=3]
 
 [ext_resource type="Script" path="res://scripts/ui/select_ui.gd" id="1"]
 [ext_resource type="Texture2D" path="res://assets/ui/bg_lab_night.png" id="2"]
 [ext_resource type="Script" path="res://scripts/ui/bgm.gd" id="3"]
 [ext_resource type="AudioStream" path="res://assets/audio/bgm_select.wav" id="4"]
+[ext_resource type="Script" path="res://scripts/ui/battle_atmosphere.gd" id="5"]
 
 [sub_resource type="StyleBoxFlat" id="SB_chip"]
 bg_color = Color(0.051, 0.075, 0.129, 0.85)
@@ -95,7 +96,16 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
-color = Color(0.027, 0.043, 0.078, 0.66)
+color = Color(0.027, 0.043, 0.078, 0.56)
+
+[node name="Atmosphere" type="Control" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("5")
 
 [node name="TopBar" type="Control" parent="."]
 anchor_right = 1.0
@@ -219,7 +229,7 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 offset_left = -606.0
 offset_top = 165.0
-offset_right = -44.0
+offset_right = -28.0
 offset_bottom = -84.0
 grow_horizontal = 0
 grow_vertical = 2
@@ -237,12 +247,12 @@ text = "02 曜彩骰"
 
 [node name="YcDesc" type="Label" parent="RightPanel/PanelBody"]
 layout_mode = 2
-theme_override_colors/font_color = Color(0.44, 0.51, 0.64, 1)
-theme_override_font_sizes/font_size = 16
+theme_override_colors/font_color = Color(0.58, 0.65, 0.77, 1)
+theme_override_font_sizes/font_size = 17
 text = "角色决定可用次数 · 点击切换（★ 为推荐）"
 
 [node name="YcScroll" type="ScrollContainer" parent="RightPanel/PanelBody"]
-custom_minimum_size = Vector2(0, 300)
+custom_minimum_size = Vector2(0, 210)
 layout_mode = 2
 horizontal_scroll_mode = 0
 
@@ -250,25 +260,37 @@ horizontal_scroll_mode = 0
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-columns = 2
+columns = 3
 theme_override_constants/h_separation = 10
 theme_override_constants/v_separation = 6
-
-[node name="InfoTitle" type="Label" parent="RightPanel/PanelBody"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.44, 0.51, 0.64, 1)
-theme_override_font_sizes/font_size = 18
-text = "出战确认"
 
 [node name="InfoLabel" type="RichTextLabel" parent="RightPanel/PanelBody"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 130)
 layout_mode = 2
 size_flags_vertical = 3
-theme_override_colors/default_color = Color(0.78, 0.84, 0.94, 1)
+theme_override_colors/default_color = Color(0.84, 0.88, 0.96, 1)
+theme_override_constants/line_separation = 4
 theme_override_font_sizes/normal_font_size = 18
 bbcode_enabled = true
 scroll_active = true
+
+[node name="GauntletHint" type="Label" parent="RightPanel/PanelBody"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.72, 0.38, 1)
+theme_override_colors/font_outline_color = Color(0.01, 0.02, 0.05, 0.9)
+theme_override_constants/outline_size = 3
+theme_override_font_sizes/font_size = 17
+text = "高难挑战 · 一命连战其余学院 AI（输一场即失败）"
+horizontal_alignment = 1
+
+[node name="GauntletBtn" type="Button" parent="RightPanel/PanelBody"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 58)
+layout_mode = 2
+theme_override_font_sizes/font_size = 24
+text = "单挑中科大"
 
 [node name="StartBtn" type="Button" parent="RightPanel/PanelBody"]
 unique_name_in_owner = true
@@ -302,7 +324,7 @@ offset_right = 1100.0
 offset_bottom = 30.0
 theme_override_colors/font_color = Color(0.42, 0.5, 0.63, 1)
 theme_override_font_sizes/font_size = 17
-text = "操作：点选学院卡片 · 点选曜彩骰 · 单机点「开始对局」/ 联机点「准备」"
+text = "操作：点选学院卡片 · 点选曜彩骰 · 单机点「开始对局」或「单挑中科大」/ 联机点「准备」"
 
 [node name="Version" type="Label" parent="BottomBar"]
 anchor_left = 1.0

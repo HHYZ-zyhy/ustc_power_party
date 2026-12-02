@@ -505,6 +505,10 @@ static func _material_for(d: Die, spec: Dictionary) -> StandardMaterial3D:
 	mat.roughness = 0.65
 	mat.metallic = 0.0
 	mat.metallic_specular = 0.2
+	# 菲涅尔边缘光：让骰子轮廓从深色背景里"立"出来；不改变不透明与逐面明暗
+	mat.rim_enabled = true
+	mat.rim = 0.35
+	mat.rim_tint = 0.5
 	if (spec.color as Color).get_luminance() < 0.28:
 		mat.emission_enabled = true
 		mat.emission = spec.color

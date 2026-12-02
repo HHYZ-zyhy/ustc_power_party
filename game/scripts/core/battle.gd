@@ -20,12 +20,23 @@ var stats: Array = []
 # 逐次掉血事件（界面飘字/闪红用）：{target: 受击方索引, amount: 实际扣血, kind: main/combo/counter/instant/thorns/poison}
 # damage() 是唯一扣血入口，事件按发生顺序累积，界面自行记录已消费位置
 var hits: Array = []
+# 逐次回血事件（界面蓝色 +N 飘字用）：{target: 受益方索引, amount: 实际回血}
+# heal() 是唯一回血入口；只记录实际增加量（满血/阵亡/KO 后不记录）
+var heals: Array = []
 # 稳定性守卫：每回合 settle/round_close 只允许一次，round_open 重置；
 # 提交/投掷的幂等分别由玩家字段 sel（非空=已提交）与 rolled（本回合已 roll_phase）判定
 var _settled: bool = false
 var _closed: bool = false
 
 const SNAPSHOT_VERSION := 1
+
+# 快照玩家行的标量字段：写入前按此表校验类型（与 dice/ctx/stats/hits/heals 同口径），
+# 坏包不能把字符串/字典塞进 hp 等字段，再在结算或界面里崩溃。写入阶段复用同一份表，
+# 避免「校验的字段」与「写入的字段」两处漂移。
+const SNAPSHOT_INT_FIELDS := ["hp", "hp_max", "atk_perm", "def_perm", "atk_set", "toughness",
+	"thorns", "poison", "def_pending", "yc_uses", "yc_triggered", "accum", "rerolls"]
+const SNAPSHOT_BOOL_FIELDS := ["field", "counter_round", "counter_pending", "unyielding_round",
+	"unyielding_used", "leap_perm", "leap_round", "yc_rolled", "rolled", "hack_pending"]
 
 func _valid_idx(idx: int) -> bool:
 	return idx >= 0 and idx < players.size()
@@ -77,9 +88,10 @@ func setup(char_ids: Array, yc_names: Array, rng_obj: GameRng) -> bool:
 			yc = ""
 		safe_yc.append(yc)
 	rng = rng_obj
-	# 允许在同一对象上重开一局：日志/掉血事件/胜负/回合数全部归零
+	# 允许在同一对象上重开一局：日志/掉血/回血事件/胜负/回合数全部归零
 	log = []
 	hits = []
+	heals = []
 	winner = -1
 	round = 1
 	_settled = false
@@ -164,6 +176,7 @@ func snapshot() -> Dictionary:
 		"round": int(round), "attacker": int(attacker), "winner": int(winner),
 		"players": player_rows, "dice": dice_rows,
 		"stats": stats.duplicate(true), "log": log.duplicate(), "hits": hits.duplicate(true),
+		"heals": heals.duplicate(true),
 		"atk_value": int(atk_value), "def_value": int(def_value),
 		"_settled": _settled, "_closed": _closed,
 		"ctx_a": _snapshot_ctx(_ctx_a), "ctx_d": _snapshot_ctx(_ctx_d),
@@ -281,6 +294,25 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 		var face_counts: Variant = sp.get("face_counts", {1: 0, 4: 0})
 		if typeof(strength) != TYPE_ARRAY or typeof(face_counts) != TYPE_DICTIONARY:
 			return false
+		# 力量项与面数统计会被界面（strength_total/状态栏）和结算直接读取，嵌套结构
+		# 也必须校验；否则坏快照能通过原子性检查，之后在 UI 里裸下标/属性访问崩溃。
+		for e in strength:
+			if typeof(e) != TYPE_DICTIONARY:
+				return false
+			var es: Dictionary = e
+			if typeof(es.get("n", null)) != TYPE_INT or typeof(es.get("expire", null)) != TYPE_INT:
+				return false
+		for fk in face_counts:
+			if typeof(fk) != TYPE_INT or typeof(face_counts[fk]) != TYPE_INT:
+				return false
+		for f in SNAPSHOT_INT_FIELDS:
+			# 快照/写入阶段都使用同一张字段表；整型字段必须是 TYPE_INT。
+			# 不接受 float：hp=30.5 这类包会让后续 HP 文本、筛选和结算出现半格状态。
+			if sp.has(f) and typeof(sp[f]) != TYPE_INT:
+				return false
+		for f in SNAPSHOT_BOOL_FIELDS:
+			if sp.has(f) and typeof(sp[f]) != TYPE_BOOL:
+				return false
 		player_src.append(sp)
 		player_chars.append(char_id)
 		player_ycs.append(yc_name)
@@ -314,12 +346,40 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 				return false
 	if typeof(src_stats[0]) != TYPE_DICTIONARY or typeof(src_stats[1]) != TYPE_DICTIONARY:
 		return false
+	# 战绩页会直接读 stats[i].dmg_dealt/dmg_taken 与 fx 的键值；嵌套字段同样先校验，
+	# 避免坏快照恢复成功后在 _show_summary/_summary_text 里崩溃。
+	for raw_st in src_stats:
+		var st: Dictionary = raw_st
+		if typeof(st.get("dmg_dealt", null)) != TYPE_INT \
+				or typeof(st.get("dmg_taken", null)) != TYPE_INT:
+			return false
+		var st_fx: Variant = st.get("fx", null)
+		if typeof(st_fx) != TYPE_DICTIONARY:
+			return false
+		for op in st_fx:
+			if typeof(op) != TYPE_STRING and typeof(op) != TYPE_STRING_NAME:
+				return false
+			if typeof((st_fx as Dictionary)[op]) != TYPE_INT:
+				return false
 	var raw_hits: Variant = data.get("hits", [])
+	var raw_heals: Variant = data.get("heals", [])
 	var raw_log: Variant = data.get("log", [])
-	if typeof(raw_hits) != TYPE_ARRAY or typeof(raw_log) != TYPE_ARRAY:
+	if typeof(raw_hits) != TYPE_ARRAY or typeof(raw_heals) != TYPE_ARRAY \
+			or typeof(raw_log) != TYPE_ARRAY:
 		return false
 	for h in raw_hits:
 		if typeof(h) != TYPE_DICTIONARY:
+			return false
+		var hit_target := int((h as Dictionary).get("target", -1))
+		var hit_amount := int((h as Dictionary).get("amount", 0))
+		if hit_target < 0 or hit_target > 1 or hit_amount < 0:
+			return false
+	for h in raw_heals:
+		if typeof(h) != TYPE_DICTIONARY:
+			return false
+		var heal_target := int((h as Dictionary).get("target", -1))
+		var heal_amount := int((h as Dictionary).get("amount", 0))
+		if heal_target < 0 or heal_target > 1 or heal_amount < 0:
 			return false
 	var new_winner := int(data.get("winner", -1))
 	var new_attacker := int(data.get("attacker", 0))
@@ -349,10 +409,7 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 	# 玩家对象也放在全部校验通过后创建。这里用 _make_player_base 而不是 _make_player：
 	# 快照里的骰子按 id 复用/创建，不能再生成一批立刻被覆盖、且会推进 Die._next_id 的骰子。
 	var new_players: Array = []
-	var fields := ["hp", "hp_max", "atk_perm", "def_perm", "atk_set", "toughness",
-		"thorns", "poison", "def_pending", "yc_uses", "yc_triggered", "accum",
-		"rerolls", "field", "counter_round", "counter_pending", "unyielding_round",
-		"unyielding_used", "leap_perm", "leap_round", "yc_rolled", "rolled", "hack_pending"]
+	var fields: Array = SNAPSHOT_INT_FIELDS + SNAPSHOT_BOOL_FIELDS
 	for view_i in range(2):
 		var sp: Dictionary = player_src[view_i]
 		var p := _make_player_base(str(player_chars[view_i]), str(player_ycs[view_i]))
@@ -385,6 +442,12 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 		if view_idx == 1:
 			row["target"] = 1 - int(row.get("target", 0))
 		new_hits.append(row)
+	var new_heals: Array = []
+	for h in data.get("heals", []):
+		var row: Dictionary = (h as Dictionary).duplicate(true)
+		if view_idx == 1:
+			row["target"] = 1 - int(row.get("target", 0))
+		new_heals.append(row)
 	var new_log: Array = []
 	for line in data.get("log", []):
 		var s := str(line)
@@ -393,6 +456,7 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 	players = new_players
 	stats = new_stats
 	hits = new_hits
+	heals = new_heals
 	log = new_log
 	round = maxi(1, int(data.get("round", 1)))
 	attacker = new_attacker
@@ -432,12 +496,21 @@ func strength_total(p: Dictionary) -> int:
 		s += e.n
 	return s
 
-func heal(p: Dictionary, n: int) -> void:
+func heal(p: Dictionary, n: int, idx: int = -1) -> int:
 	if winner >= 0:
-		return   # KO 后所有效果停止（含治疗）
+		return 0   # KO 后所有效果停止（含治疗）
 	if n <= 0 or p.hp <= 0:
-		return   # 已阵亡不复活（KO 后所有效果停止）
+		return 0   # 已阵亡不复活（KO 后所有效果停止）
+	var before: int = p.hp
 	p.hp = mini(p.hp + n, p.hp_max)
+	var actual: int = p.hp - before
+	if actual > 0:
+		# 结算内部调用都传入明确的玩家索引；可选参数只兼容测试/外部旧调用，
+		# 避免两名玩家字典内容相同时 players.find() 命中错误目标。
+		var target: int = idx if _valid_idx(idx) else players.find(p)
+		if target >= 0:
+			heals.append({"target": target, "amount": actual})
+	return actual
 
 func damage(p: Dictionary, n: int, idx: int, dealer: int = -1, kind: String = "") -> int:
 	if not _valid_idx(idx):
@@ -547,8 +620,8 @@ func apply_fx(fx: Dictionary, holder: Dictionary, holder_idx: int, opp: Dictiona
 			if not holder.unyielding_used:
 				holder.unyielding_used = true
 				holder.unyielding_round = true
-		"heal_same": heal(holder, int(ctx.get("face_points", 0)))
-		"heal": heal(holder, fx.n)
+		"heal_same": heal(holder, int(ctx.get("face_points", 0)), holder_idx)
+		"heal": heal(holder, fx.n, holder_idx)
 		"strength": holder.strength.append({"n": fx.n, "expire": round + 1})
 		"strength_set": holder.strength = [{"n": int(int(ctx.get("atk_value", 0)) * fx.pct / 100.0), "expire": -1}]
 		"leech": flags.leech = fx.pct
@@ -944,7 +1017,7 @@ func settle() -> Dictionary:
 		_eval_on_damaged(D, d, A, dmg)
 	# 一方 KO 后所有效果不再结算（用户裁决 2026-10-16）：虹吸/中毒与连击/反击/受伤被动口径一致
 	if winner < 0 and _ctx_a.flags.get("leech", 0) > 0:
-		heal(A, int(dmg * _ctx_a.flags.leech / 100.0))
+		heal(A, int(dmg * _ctx_a.flags.leech / 100.0), a)
 	# 多来源连击叠加（用户裁决 2026-11-11）：N 个来源 = 主伤害之后再结算 N 段连击
 	# （少年班/物理学院被动 + 重复试验面 4+连击可同时触发）；每段独立判定 KO/受伤被动/虹吸
 	var combo_n: int = int(_ctx_a.flags.get("combo_count", 0))
@@ -958,7 +1031,7 @@ func settle() -> Dictionary:
 		if winner < 0:
 			_eval_on_damaged(D, d, A, dmg2)
 		if winner < 0 and _ctx_a.flags.get("leech", 0) > 0:
-			heal(A, int(dmg2 * _ctx_a.flags.leech / 100.0))
+			heal(A, int(dmg2 * _ctx_a.flags.leech / 100.0), a)
 	# 洞穿无视一切防御（用户 2026-11-10 重申）：防御值不参与伤害，也不满足「防御值更大」的反击条件，
 	# 带洞穿的攻击不再触发对方反击
 	if winner < 0 and D.counter_round and def_value > atk_value and not summary.pierce:

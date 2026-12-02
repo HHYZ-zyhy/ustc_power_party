@@ -12,10 +12,9 @@ const YAOCAI_NAME := "顶刊论文"
 const TRAY_SPREAD := 2.1
 
 const GOLD := Color(1.0, 0.85, 0.30)
-const CYAN := Color(0.30, 0.80, 1.0)
-const PURPLE := Color(0.72, 0.45, 1.0)
-const TEXT := Color(0.82, 0.86, 0.94)
-const TEXT_DIM := Color(0.58, 0.64, 0.76)
+const CYAN := Color(0.31, 0.89, 1.0)
+const TEXT := Color(0.92, 0.95, 1.0)
+const TEXT_DIM := Color(0.62, 0.72, 0.86)
 
 var _dice: Array[Die] = []
 var _rng := GameRng.new()
@@ -44,7 +43,7 @@ func _ready() -> void:
 	single_card.pressed.connect(_on_single)
 	friend_card.pressed.connect(_on_friend)
 	dice_roll.finished.connect(_on_roll_finished)
-	resized.connect(queue_redraw)
+	_add_version_tag()
 	# 进入起始页先自动投一次，随后只有点击骰盘才重投。
 	call_deferred("_initial_roll")
 
@@ -54,55 +53,22 @@ func _initial_roll() -> void:
 		_roll_showcase()
 
 # ---------------- 背景 ----------------
+# 背景改由 start.tscn 的 Bg（bg_lab_night）+ BgDim + Atmosphere 提供，与战斗/选卡同一套
+# Night-Lab 语言；不再自绘霓虹竞技场色块。
 
-func _draw() -> void:
-	var w := size.x
-	var h := size.y
-	if w < 2.0 or h < 2.0:
-		return
-	# 深蓝纵向渐变
-	var bands := 64
-	for i in range(bands):
-		var t := float(i) / float(bands - 1)
-		draw_rect(Rect2(0.0, h * t, w, h / float(bands) + 1.0),
-			Color(0.035, 0.05, 0.14).lerp(Color(0.015, 0.02, 0.06), t))
-	# 斜向霓虹色块，模拟竞技场背景墙
-	draw_colored_polygon(PackedVector2Array([
-		Vector2(0, 0), Vector2(w * 0.64, 0),
-		Vector2(w * 0.40, h * 0.54), Vector2(0, h * 0.68),
-	]), Color(0.30, 0.10, 0.52, 0.26))
-	draw_colored_polygon(PackedVector2Array([
-		Vector2(w * 0.72, 0), Vector2(w, 0),
-		Vector2(w, h * 0.58), Vector2(w * 0.58, h * 0.36),
-	]), Color(0.06, 0.34, 0.62, 0.18))
-	# 骰盘后方的蓝色光晕
-	var center := Vector2(w * 0.36, h * 0.56)
-	for i in range(7):
-		draw_circle(center, 300.0 + float(i) * 58.0, Color(0.08, 0.32, 0.85, 0.012))
-	# 竞技场地面透视细线（只留在骰盘外缘附近）
-	for i in range(9):
-		var x := w * 0.03 + float(i) * w * 0.045
-		draw_line(Vector2(x, h), Vector2(w * 0.42 + float(i) * 18.0, h * 0.55),
-			Color(0.10, 0.40, 0.90, 0.055), 1.0)
-	draw_line(Vector2(w * 0.02, h * 0.90), Vector2(w * 0.98, h * 0.62),
-		Color(0.20, 0.60, 1.0, 0.10), 1.0)
-	# 外框与金色碎片
-	draw_rect(Rect2(14, 14, w - 28, h - 28), Color(0.25, 0.65, 1.0, 0.16), false, 2.0)
-	_draw_spark(Vector2(w * 0.94, h * 0.13), 16.0, GOLD)
-	_draw_spark(Vector2(w * 0.89, h * 0.055), 9.0, GOLD)
-	_draw_spark(Vector2(w * 0.71, h * 0.035), 7.0, CYAN)
-	_draw_spark(Vector2(w * 0.035, h * 0.86), 10.0, PURPLE)
-	_draw_spark(Vector2(w * 0.965, h * 0.78), 6.0, CYAN)
-
-func _draw_spark(p: Vector2, s: float, col: Color) -> void:
-	draw_colored_polygon(PackedVector2Array([
-		p + Vector2(0, -s), p + Vector2(s * 0.36, 0),
-		p + Vector2(0, s), p + Vector2(-s * 0.36, 0),
-	]), Color(col.r, col.g, col.b, 0.85))
-	draw_line(p + Vector2(-s * 1.15, 0), p + Vector2(s * 1.15, 0),
-		Color(col.r, col.g, col.b, 0.38), 1.0)
-	draw_line(p + Vector2(0, -s * 1.15), p + Vector2(0, s * 1.15),
-		Color(col.r, col.g, col.b, 0.38), 1.0)
+func _add_version_tag() -> void:
+	var tag := Label.new()
+	tag.text = "NIGHT·LAB · v1.0"
+	tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tag.add_theme_font_size_override("font_size", 14)
+	tag.add_theme_color_override("font_color", Color(0.45, 0.55, 0.70))
+	tag.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+	tag.offset_left = -220.0
+	tag.offset_top = -34.0
+	tag.offset_right = -20.0
+	tag.offset_bottom = -14.0
+	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	add_child(tag)
 
 # ---------------- 骰盘 ----------------
 
@@ -127,7 +93,7 @@ func _build_dice() -> void:
 	yc_b.yaocai = YAOCAI_NAME
 	_dice.append(yc_b)
 
-# 在 DiceRoll 的镜头/灯光下摆一个霓虹骰盘：深色圆台 + 内外两圈发光边。
+# 在 DiceRoll 的镜头/灯光下摆一个实验室仪器感骰盘：深色钢质圆台 + 青/钢两圈边。
 # 骰子停姿高度由 DiceRoll 固定为 0.9，台面取 -0.25，刚好托住八面骰的最低点。
 func _build_tray() -> void:
 	var deck := MeshInstance3D.new()
@@ -138,22 +104,22 @@ func _build_tray() -> void:
 	cyl.radial_segments = 96
 	cyl.rings = 1
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.055, 0.095, 0.23)
-	mat.roughness = 0.42
-	mat.metallic = 0.25
-	mat.metallic_specular = 0.45
+	mat.albedo_color = Color(0.07, 0.10, 0.16)
+	mat.roughness = 0.35
+	mat.metallic = 0.55
+	mat.metallic_specular = 0.5
 	deck.mesh = cyl
 	deck.material_override = mat
 	deck.position = Vector3(0, -0.36, 0)
 	dice_roll.add_child(deck)
-	_add_ring(4.55 * TRAY_SPREAD, 4.68 * TRAY_SPREAD, -0.235, CYAN)
-	_add_ring(3.03 * TRAY_SPREAD, 3.11 * TRAY_SPREAD, -0.23, PURPLE)
+	_add_ring(4.55 * TRAY_SPREAD, 4.68 * TRAY_SPREAD, -0.235, Color(0.16, 0.42, 0.60))
+	_add_ring(3.03 * TRAY_SPREAD, 3.11 * TRAY_SPREAD, -0.23, Color(0.30, 0.40, 0.55))
 	# 台面边缘的刻度块，增强“骰盘”机械感：12 个实例共用同一网格/材质
 	var tick_mesh := BoxMesh.new()
 	tick_mesh.size = Vector3(0.16 * TRAY_SPREAD, 0.02, 0.42 * TRAY_SPREAD)
 	var tick_mat := StandardMaterial3D.new()
 	tick_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	tick_mat.albedo_color = Color(0.26, 0.62, 1.0)
+	tick_mat.albedo_color = Color(0.30, 0.58, 0.85)
 	for i in range(12):
 		var ang := TAU * float(i) / 12.0
 		var tick := MeshInstance3D.new()
@@ -203,94 +169,113 @@ func _on_roll_finished() -> void:
 # ---------------- 右侧模式卡 ----------------
 
 func _style_labels() -> void:
-	title_label.add_theme_font_size_override("font_size", 56)
-	title_label.add_theme_color_override("font_color", Color(1.0, 0.93, 0.72))
-	title_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.75))
-	title_label.add_theme_constant_override("shadow_offset_x", 3)
-	title_label.add_theme_constant_override("shadow_offset_y", 3)
-	subtitle_label.add_theme_font_size_override("font_size", 20)
+	# Night-Lab 排版：白色主标题 + 青色副标题，与选卡页品牌区同一语言
+	title_label.add_theme_font_size_override("font_size", 44)
+	title_label.add_theme_color_override("font_color", TEXT)
+	title_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.5))
+	title_label.add_theme_constant_override("shadow_offset_x", 2)
+	title_label.add_theme_constant_override("shadow_offset_y", 2)
+	subtitle_label.add_theme_font_size_override("font_size", 18)
 	subtitle_label.add_theme_color_override("font_color", CYAN)
-	mode_title.add_theme_font_size_override("font_size", 28)
+	mode_title.add_theme_font_size_override("font_size", 26)
 	mode_title.add_theme_color_override("font_color", Color(0.90, 0.94, 1.0))
-	right_info.add_theme_font_size_override("font_size", 18)
+	right_info.add_theme_font_size_override("font_size", 16)
 	right_info.add_theme_color_override("font_color", TEXT_DIM)
-	badge_label.add_theme_font_size_override("font_size", 24)
-	badge_label.add_theme_color_override("font_color", GOLD)
-	legend_label.add_theme_font_size_override("font_size", 18)
-	legend_label.add_theme_color_override("font_color", Color(0.62, 0.82, 1.0))
-	hint_label.add_theme_font_size_override("font_size", 22)
+	badge_label.add_theme_font_size_override("font_size", 20)
+	badge_label.add_theme_color_override("font_color", Color(0.62, 0.86, 0.96))
+	legend_label.add_theme_font_size_override("font_size", 16)
+	legend_label.add_theme_color_override("font_color", TEXT_DIM)
+	hint_label.add_theme_font_size_override("font_size", 20)
 	hint_label.add_theme_color_override("font_color", GOLD)
-	hint_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
-	hint_label.add_theme_constant_override("shadow_offset_x", 2)
-	hint_label.add_theme_constant_override("shadow_offset_y", 2)
+	hint_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.6))
+	hint_label.add_theme_constant_override("shadow_offset_x", 1)
+	hint_label.add_theme_constant_override("shadow_offset_y", 1)
 	# 三个文字标签叠在 Click 覆盖层之上；必须让鼠标事件穿透，否则点在“点击骰盘投掷”
 	# 或图例上时按钮收不到 pressed，表现为局部点不动。
 	for lab in [badge_label, legend_label, hint_label]:
 		(lab as Label).mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 func _build_cards() -> void:
-	_setup_card(single_card, "1P", "单机游戏", "挑战 AI · 选择角色与曜彩骰", GOLD)
-	_setup_card(friend_card, "2P", "好友对决", "局域网 1v1 · 进入联机设置", CYAN)
-	# 骰盘边框：深色半透明 + 青蓝描边
+	_setup_card(single_card, "1P", "单机游戏", "挑战 AI · 选择角色与曜彩骰", true)
+	_setup_card(friend_card, "2P", "好友对决", "局域网 1v1 · 进入联机设置", false)
+	# 骰盘边框：与战斗/选卡同一套 Night-Lab 玻璃（半透+亮边+软阴影）
 	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.035, 0.065, 0.16, 0.80)
-	panel_style.border_color = Color(0.28, 0.70, 1.0, 0.55)
-	panel_style.set_border_width_all(2)
-	panel_style.set_corner_radius_all(26)
-	panel_style.shadow_color = Color(0.10, 0.45, 1.0, 0.22)
-	panel_style.shadow_size = 18
+	panel_style.bg_color = Color(0.043, 0.066, 0.118, 0.72)
+	panel_style.border_color = Color(0.22, 0.36, 0.52, 0.95)
+	panel_style.set_border_width_all(1)
+	panel_style.set_corner_radius_all(16)
+	panel_style.shadow_color = Color(0.0, 0.0, 0.0, 0.35)
+	panel_style.shadow_size = 10
 	panel_style.content_margin_left = 6.0
 	panel_style.content_margin_right = 6.0
 	panel_style.content_margin_top = 6.0
 	panel_style.content_margin_bottom = 6.0
 	($Margin/HBox/Left/Showcase/Panel as PanelContainer).add_theme_stylebox_override("panel", panel_style)
 
-func _setup_card(card: Button, badge: String, title: String, desc: String, accent: Color) -> void:
+# primary=true 走琥珀主操作（同选卡「开始对局」），false 走青色描边玻璃（同「联机设置」）
+func _setup_card(card: Button, badge: String, title: String, desc: String, primary: bool) -> void:
 	card.text = ""
 	card.focus_mode = Control.FOCUS_NONE
 	card.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var accent := GOLD if primary else CYAN
 	for state in ["normal", "hover", "pressed", "focus"]:
 		var sb := StyleBoxFlat.new()
-		var bg := Color(0.075, 0.09, 0.19, 0.95)
-		var border: Color = accent.darkened(0.18)
-		var shadow := 8
-		if state == "hover":
-			bg = Color(0.11, 0.14, 0.28, 0.98)
-			border = accent
-			shadow = 18
-		elif state == "pressed":
-			bg = Color(0.055, 0.07, 0.15, 1.0)
-			border = accent
-		elif state == "focus":
-			border = accent
+		var bg: Color
+		var border: Color
+		if primary:
+			bg = Color(0.24, 0.20, 0.10, 0.95)
+			border = GOLD
+			if state == "hover":
+				bg = Color(0.30, 0.24, 0.12, 0.98)
+			elif state == "pressed":
+				bg = Color(0.19, 0.16, 0.08, 1.0)
+		else:
+			bg = Color(0.055, 0.082, 0.133, 0.85)
+			border = Color(CYAN.r, CYAN.g, CYAN.b, 0.45)
+			if state == "hover":
+				bg = Color(0.075, 0.11, 0.17, 0.95)
+				border = CYAN
+			elif state == "pressed":
+				bg = Color(0.04, 0.06, 0.10, 1.0)
+				border = CYAN
 		sb.bg_color = bg
 		sb.border_color = border
-		sb.set_border_width_all(2)
-		sb.set_corner_radius_all(18)
-		sb.shadow_color = Color(accent.r, accent.g, accent.b, 0.20)
-		sb.shadow_size = shadow
+		sb.set_border_width_all(1 if not primary else 2)
+		sb.set_corner_radius_all(14)
+		sb.shadow_color = Color(0.0, 0.0, 0.0, 0.30)
+		sb.shadow_size = 8 if state != "hover" else 14
 		card.add_theme_stylebox_override(state, sb)
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	margin.add_theme_constant_override("margin_left", 24)
-	margin.add_theme_constant_override("margin_right", 22)
-	margin.add_theme_constant_override("margin_top", 18)
-	margin.add_theme_constant_override("margin_bottom", 18)
+	margin.add_theme_constant_override("margin_left", 22)
+	margin.add_theme_constant_override("margin_right", 20)
+	margin.add_theme_constant_override("margin_top", 16)
+	margin.add_theme_constant_override("margin_bottom", 16)
 	card.add_child(margin)
 	var h := HBoxContainer.new()
-	h.add_theme_constant_override("separation", 18)
+	h.add_theme_constant_override("separation", 16)
 	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(h)
+	# 徽章改为小方片（同选卡院系徽章语言），不再用超大号文字
+	var chip := PanelContainer.new()
+	chip.custom_minimum_size = Vector2(64, 64)
+	chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var chip_sb := StyleBoxFlat.new()
+	chip_sb.bg_color = Color(accent.r, accent.g, accent.b, 0.16)
+	chip_sb.border_color = Color(accent.r, accent.g, accent.b, 0.55)
+	chip_sb.set_border_width_all(1)
+	chip_sb.set_corner_radius_all(12)
+	chip.add_theme_stylebox_override("panel", chip_sb)
+	h.add_child(chip)
 	var badge_lbl := Label.new()
 	badge_lbl.text = badge
-	badge_lbl.custom_minimum_size = Vector2(92, 0)
 	badge_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	badge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	badge_lbl.add_theme_font_size_override("font_size", 54)
+	badge_lbl.add_theme_font_size_override("font_size", 26)
 	badge_lbl.add_theme_color_override("font_color", accent)
 	badge_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	h.add_child(badge_lbl)
+	chip.add_child(badge_lbl)
 	var v := VBoxContainer.new()
 	v.alignment = BoxContainer.ALIGNMENT_CENTER
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -299,21 +284,21 @@ func _setup_card(card: Button, badge: String, title: String, desc: String, accen
 	h.add_child(v)
 	var t := Label.new()
 	t.text = title
-	t.add_theme_font_size_override("font_size", 36)
+	t.add_theme_font_size_override("font_size", 30)
 	t.add_theme_color_override("font_color", Color(0.97, 0.98, 1.0))
 	t.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(t)
 	var d := Label.new()
 	d.text = desc
 	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	d.add_theme_font_size_override("font_size", 19)
+	d.add_theme_font_size_override("font_size", 16)
 	d.add_theme_color_override("font_color", TEXT_DIM)
 	d.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(d)
 	var arrow := Label.new()
 	arrow.text = "›"
 	arrow.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	arrow.add_theme_font_size_override("font_size", 48)
+	arrow.add_theme_font_size_override("font_size", 36)
 	arrow.add_theme_color_override("font_color", accent)
 	arrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	h.add_child(arrow)

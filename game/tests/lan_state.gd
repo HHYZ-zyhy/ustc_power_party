@@ -39,6 +39,8 @@ func _init() -> void:
 	var addr_text := LanUi.host_addresses_text()
 	_check("主机地址分组", addr_text.contains("IPv4（局域网）") and addr_text.contains("公网 IPv6"))
 	var b := _make_state()
+	_check("伤害事件", b.hits.size() == 1 and int(b.hits[0].amount) == 4)
+	_check("回血事件", b.heals.size() == 1 and int(b.heals[0].amount) == 2)
 	var snap := b.snapshot()
 	_check("snapshot 版本", int(snap.get("version", -1)) == Battle.SNAPSHOT_VERSION)
 	_check("snapshot 大小 <64KiB", LanProtocol.payload_ok(snap), str(LanProtocol.payload_bytes(snap)))
@@ -56,6 +58,8 @@ func _init() -> void:
 		and str(b3.players[1].char_id) == str(b.players[0].char_id))
 	_check("view 攻守互换", b3.attacker == 1 - b.attacker, "%d/%d" % [b3.attacker, b.attacker])
 	_check("view 统计互换", int(b3.stats[0].dmg_taken) == int(b.stats[1].dmg_taken))
+	_check("view 伤害事件换位", int(b3.hits[0].target) == 1 - int(b.hits[0].target))
+	_check("view 回血事件换位", int(b3.heals[0].target) == 1 - int(b.heals[0].target))
 	_check("view 日志换位", var_to_str(b3.log) == var_to_str(_swap_logs(b.log)))
 	_check("view Die 选择", b3.players[0].sel[0] in b3.players[0].dice)
 
@@ -107,6 +111,29 @@ func _init() -> void:
 	bad7["winner"] = 2
 	_check("拒绝非法 winner", not b5.restore_snapshot(bad7, 0))
 	_check("winner 非法不污染 Die", var_to_str(b5.snapshot()) == before)
+	# HP 事件也必须做目标/数值守卫：坏快照不能让界面给不存在的角色飘字。
+	var bad_hit := b5.snapshot().duplicate(true)
+	(bad_hit["hits"] as Array)[0]["target"] = 2
+	_check("拒绝非法伤害目标", not b5.restore_snapshot(bad_hit, 0))
+	_check("非法伤害事件不污染状态", var_to_str(b5.snapshot()) == before)
+	var bad_heal := b5.snapshot().duplicate(true)
+	(bad_heal["heals"] as Array)[0]["amount"] = -1
+	_check("拒绝非法回血数值", not b5.restore_snapshot(bad_heal, 0))
+	_check("非法回血事件不污染状态", var_to_str(b5.snapshot()) == before)
+	# 力量项/面数统计/战绩嵌套字段会被界面直接读取：坏包必须整包拒绝，
+	# 不能在 restore 成功后才在 strength_total/_summary_text 里崩溃。
+	var bad_strength := b5.snapshot().duplicate(true)
+	bad_strength["players"][0]["strength"] = [1]
+	_check("拒绝非法力量项", not b5.restore_snapshot(bad_strength, 0))
+	_check("非法力量项不污染状态", var_to_str(b5.snapshot()) == before)
+	var bad_face_counts := b5.snapshot().duplicate(true)
+	bad_face_counts["players"][0]["face_counts"] = {"1": 0}
+	_check("拒绝非法面数统计", not b5.restore_snapshot(bad_face_counts, 0))
+	_check("非法面数统计不污染状态", var_to_str(b5.snapshot()) == before)
+	var bad_stats := b5.snapshot().duplicate(true)
+	bad_stats["stats"][0]["fx"] = [1]
+	_check("拒绝非法战绩效果表", not b5.restore_snapshot(bad_stats, 0))
+	_check("非法战绩效果表不污染状态", var_to_str(b5.snapshot()) == before)
 	# 骰 id 重复/跨玩家归属/选骰重复：快照层必须拒绝，避免同一颗骰被重复计算
 	var bad8 := b5.snapshot().duplicate(true)
 	var p0_dice: Array = bad8["players"][0]["dice_ids"]
@@ -134,6 +161,24 @@ func _init() -> void:
 	bad11["players"][0]["sel_ids"] = [p1_first_die]
 	_check("拒绝选择对方骰", not b5.restore_snapshot(bad11, 0))
 	_check("跨玩家选骰不污染状态", var_to_str(b5.snapshot()) == before)
+	# 玩家行标量字段类型同样先校验再写入：坏包把字符串塞进 hp、整数塞进布尔标记时
+	# 必须整包拒绝，否则结算/界面会在之后崩溃（与 dice/ctx/hits 同口径的原子性）。
+	var bad_hp := b5.snapshot().duplicate(true)
+	bad_hp["players"][0]["hp"] = "30"
+	_check("拒绝非法 hp 类型", not b5.restore_snapshot(bad_hp, 0))
+	_check("非法 hp 类型不污染状态", var_to_str(b5.snapshot()) == before)
+	var bad_hp_float := b5.snapshot().duplicate(true)
+	bad_hp_float["players"][0]["hp"] = 30.5
+	_check("拒绝 float hp 类型", not b5.restore_snapshot(bad_hp_float, 0))
+	_check("非法 hp 浮点不污染状态", var_to_str(b5.snapshot()) == before)
+	var bad_flag := b5.snapshot().duplicate(true)
+	bad_flag["players"][1]["field"] = 1
+	_check("拒绝非法布尔标记类型", not b5.restore_snapshot(bad_flag, 0))
+	_check("非法布尔标记不污染状态", var_to_str(b5.snapshot()) == before)
+	var bad_rerolls := b5.snapshot().duplicate(true)
+	bad_rerolls["players"][0]["rerolls"] = {"n": 2}
+	_check("拒绝非法重投次数类型", not b5.restore_snapshot(bad_rerolls, 0))
+	_check("非法重投次数不污染状态", var_to_str(b5.snapshot()) == before)
 
 	# 断线计分口径：大厅（未开局）断线不计会话胜负；进行中对局断线才判负。
 	var lobby_s := LanSession.new()
@@ -329,6 +374,9 @@ func _make_state() -> Battle:
 	if not b.setup(["physics", "life"], ["网络渗透", "实验防护"], GameRng.new()):
 		_check("setup", false)
 		return b
+	# 制造一笔实际伤害 + 一次实际回血，验证 hits/heals 两套事件都能进快照并随视图置换
+	b.damage(b.players[0], 4, 0, 1, "main")
+	b.heal(b.players[0], 2)
 	b.attacker = 0
 	b.round_open()
 	b.roll_phase(0)

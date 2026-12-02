@@ -7,7 +7,26 @@ extends Control
 
 const INTRO_COUNT := 110
 const INTRO_FPS := 24.0
+# 2026-12-02 用户裁决：仍用原片动画（VideoGen 生成动画被否决），仅轻度调色让观感更实。
+# 生成动画抽帧 intro_real/ 与源视频暂保留未引用，待用户确认后再清理。
 const INTRO_FMT := "res://assets/intro/intro_%03d.jpg"
+
+# 轻度质感修正：降霓虹饱和 + 提对比 + 压最亮高光，削弱"发光卡通"感；
+# 不虚化、不叠加任何元素，画面内容仍是原片。
+const INTRO_GRADE_CODE := """
+shader_type canvas_item;
+uniform float saturation = 0.80;
+uniform float contrast = 1.06;
+uniform float highlight_tame = 0.85;
+void fragment() {
+	vec4 c = texture(TEXTURE, UV);
+	float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+	c.rgb = mix(vec3(l), c.rgb, saturation);
+	c.rgb = (c.rgb - 0.5) * contrast + 0.5;
+	c.rgb = c.rgb / (1.0 + max(vec3(0.0), c.rgb - highlight_tame) * 0.6);
+	COLOR = c;
+}
+"""
 
 const KEEP_AHEAD := 12
 const KEEP_BEHIND := 3
@@ -44,7 +63,12 @@ func _ready() -> void:
 		_video.texture = first
 		_shown = 0
 	else:
-		push_warning("opening: 缺少 assets/intro/intro_000.jpg，开场画面将保持黑屏")
+		push_warning("opening: 缺少 %s，开场画面将保持黑屏" % (INTRO_FMT % 0))
+	var grade := Shader.new()
+	grade.code = INTRO_GRADE_CODE
+	var grade_mat := ShaderMaterial.new()
+	grade_mat.shader = grade
+	_video.material = grade_mat
 	if _audio.stream != null:
 		_audio.play()
 	for i in range(1, KEEP_AHEAD + 1):
@@ -137,6 +161,8 @@ func _auto_advance() -> void:
 	if not _headless:
 		tw.tween_property(_audio, "volume_db", -80.0, T_AUTO_FADE)
 	await tw.finished
+	if not is_inside_tree():
+		return
 	var err := get_tree().change_scene_to_file("res://scenes/start.tscn")
 	if err == OK:
 		return
