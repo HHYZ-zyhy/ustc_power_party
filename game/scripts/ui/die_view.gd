@@ -47,6 +47,28 @@ var _sel_shell: MeshInstance3D
 var _lock_shell: MeshInstance3D
 var _hint: RichTextLabel
 var _hover_tween: Tween
+var _arm_pending: bool = false
+
+# 所有视图共用的空样式盒与描边材质：视图会被池化反复创建，逐个 new 既费内存又触发主题传播。
+static var _empty_style: StyleBoxEmpty
+static var _shell_mats: Dictionary = {}
+
+static func _empty_stylebox() -> StyleBoxEmpty:
+	if _empty_style == null:
+		_empty_style = StyleBoxEmpty.new()
+	return _empty_style
+
+static func _shell_material(color: Color) -> StandardMaterial3D:
+	var key := color.to_html(false)
+	var mat: StandardMaterial3D = _shell_mats.get(key, null)
+	if mat == null:
+		mat = StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+		mat.cull_mode = BaseMaterial3D.CULL_FRONT
+		mat.albedo_color = color
+		_shell_mats[key] = mat
+	return mat
 
 func _init() -> void:
 	add_theme_constant_override("separation", 0)
@@ -62,7 +84,7 @@ func _build_static_ui() -> void:
 	_button.custom_minimum_size = DIE_SIZE
 	_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-		_button.add_theme_stylebox_override(state, StyleBoxEmpty.new())
+		_button.add_theme_stylebox_override(state, _empty_stylebox())
 	_button.pressed.connect(activate)
 	_button.mouse_entered.connect(_on_hover.bind(true))
 	_button.mouse_exited.connect(_on_hover.bind(false))
@@ -166,12 +188,7 @@ func _rebuild_visual() -> void:
 
 func _make_shell(mesh: Mesh, color: Color, scale_factor: float) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
-	mat.cull_mode = BaseMaterial3D.CULL_FRONT
-	mat.albedo_color = color
-	mi.material_override = mat
+	mi.material_override = _shell_material(color)
 	mi.mesh = mesh
 	mi.scale = Vector3.ONE * scale_factor
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -292,6 +309,10 @@ func get_die_button() -> Button:
 func get_sub_viewport() -> SubViewport:
 	return _sv
 
+# 出现特效需要淡入 3D 渲染区（SubViewportContainer），与 set_dimmed 的 modulate 互不干扰。
+func get_viewport_container() -> SubViewportContainer:
+	return _sub
+
 func get_hint_label() -> RichTextLabel:
 	return _hint
 
@@ -299,10 +320,21 @@ func arm_render() -> void:
 	_arm_render()
 
 func _arm_render() -> void:
+	if _sv == null:
+		return
 	if not is_inside_tree():
-		call_deferred("_arm_render")
+		# 离树时不能每帧 call_deferred 自旋（池化视图被摘出树后会一直空转到释放）；
+		# 记下待渲染，等重新进入树时补一帧。
+		if not _arm_pending:
+			_arm_pending = true
+			tree_entered.connect(_on_tree_entered_arm, CONNECT_ONE_SHOT)
 		return
 	_sv.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+func _on_tree_entered_arm() -> void:
+	_arm_pending = false
+	if _sv != null:
+		_sv.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 func _on_hint_meta(meta: Variant) -> void:
 	keyword_clicked.emit(meta)
@@ -328,3 +360,5 @@ func _reset_hover_scale() -> void:
 func _exit_tree() -> void:
 	if _hover_tween != null:
 		_hover_tween.kill()
+	# 离树时把悬停缩放复位：视图被池化复用时不会带着 1.04 的放大态重新入树。
+	_button.scale = Vector2.ONE

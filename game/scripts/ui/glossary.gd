@@ -11,14 +11,21 @@ const NAME_NORMAL := Color(0.94, 0.95, 0.98)
 const DESC_NORMAL := Color(0.84, 0.86, 0.92)
 const BASE_SIZE := Vector2(1000, 820)
 const EDGE_MARGIN := 24.0
+# 通用弹窗边框贴图（与 battle.tscn 的 SB_frame、战绩页/曜彩弹窗/完整战报同一张）。
+const FRAME_TEX := preload("res://assets/ui/panel_frame.png")
 
 var _scroll: ScrollContainer
 var _rows := {}    # 关键词 -> PanelContainer
 var _names := {}   # 关键词 -> Label
+var _built := false   # 关键词列表是否已构建（延迟到首次打开，构建约 36ms）
 var _current: String = ""
 var _scroll_seq := 0   # 连点多个效果时，旧滚动协程自动作废
 
 static var _kw_sorted: Array = []
+# (颜色, 原文) -> 已替换结果：选卡/战斗每次刷新都会调用，18 次全文替换是最常见的固定开销。
+# 原文种类有限（关键词定义、角色/曜彩介绍、提示词、状态栏），超过上限整体清空即可。
+static var _kw_cache: Dictionary = {}
+const KW_CACHE_MAX := 512
 
 static func kw_bbcode(text: String, color: Color = GOLD) -> String:
 	# 关键词表不变，按长度降序只排一次（长词先替换，避免短词截断长词）
@@ -27,22 +34,33 @@ static func kw_bbcode(text: String, color: Color = GOLD) -> String:
 		_kw_sorted = GameData.KEYWORDS.keys()
 		_kw_sorted.sort_custom(func(a: String, b: String) -> bool: return a.length() > b.length())
 	var hex: String = color.to_html(false)
+	# 颜色恒为 7 位 #RRGGBB，直接做前缀即可无歧义拼键（不要用 NUL 分隔，会触发解析告警）。
+	var key: String = hex + text
+	# 用 has() 判定命中：空文本的结果本身就是空串，用 != "" 会每次都重跑 18 次替换。
+	if _kw_cache.has(key):
+		return _kw_cache[key]
 	var out := text
 	for kw in _kw_sorted:
 		out = out.replace(kw, "[url=%s][color=#%s]%s[/color][/url]" % [kw, hex, kw])
+	if _kw_cache.size() >= KW_CACHE_MAX:
+		_kw_cache.clear()
+	_kw_cache[key] = out
 	return out
 
 func _ready() -> void:
 	visible = false
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.16, 0.16, 0.23, 1.0)
-	sb.border_color = Color(0.40, 0.44, 0.60)
-	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(14)
-	sb.content_margin_left = 18.0
-	sb.content_margin_right = 18.0
-	sb.content_margin_top = 14.0
-	sb.content_margin_bottom = 14.0
+	# 与战绩页/曜彩弹窗/完整战报共用同一张通用边框贴图（9-patch，四角与边框按原样绘制，
+	# 中间纯色区域拉伸），效果显示不再用另一套灰紫样式。
+	var sb := StyleBoxTexture.new()
+	sb.texture = FRAME_TEX
+	sb.texture_margin_left = 64.0
+	sb.texture_margin_top = 44.0
+	sb.texture_margin_right = 64.0
+	sb.texture_margin_bottom = 44.0
+	sb.content_margin_left = 72.0
+	sb.content_margin_right = 72.0
+	sb.content_margin_top = 50.0
+	sb.content_margin_bottom = 54.0
 	add_theme_stylebox_override("panel", sb)
 	anchor_left = 0.5
 	anchor_top = 0.5
@@ -56,6 +74,13 @@ func _ready() -> void:
 	grow_vertical = 2
 	get_viewport().size_changed.connect(func() -> void: _fit_to_viewport())
 	_fit_to_viewport()
+
+# 18 个关键词行 + RichTextLabel 构建约 36ms；延迟到第一次打开效果显示再做，
+# 避免每次进入选卡页/战斗页都为它付一遍构建成本（首次打开会有一次约 36ms 构建）。
+func _build_content() -> void:
+	if _built:
+		return
+	_built = true
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 10)
 	add_child(vbox)
@@ -76,6 +101,7 @@ func _ready() -> void:
 	close.custom_minimum_size = Vector2(84, 0)
 	close.add_theme_font_size_override("font_size", 22)
 	close.pressed.connect(func() -> void: visible = false)
+	ButtonStyles.update_cursor(close, true)
 	header.add_child(close)
 	_scroll = ScrollContainer.new()
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -206,6 +232,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func open(kw: String = "") -> void:
+	_build_content()
 	visible = true
 	var known: bool = _rows.has(kw)
 	_select(kw if known else "", known)

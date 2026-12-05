@@ -12,6 +12,8 @@ func _ready() -> void:
 	# 挂在 AudioServer 上，造成资源泄漏告警。
 	if DisplayServer.get_name() == "headless":
 		return
+	if not GameStateData.SOUND_ENABLED:
+		return
 	play()
 
 func _exit_tree() -> void:

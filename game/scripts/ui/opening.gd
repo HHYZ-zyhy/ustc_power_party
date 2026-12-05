@@ -7,8 +7,15 @@ extends Control
 
 const INTRO_COUNT := 110
 const INTRO_FPS := 24.0
+# 启动预热：GDScript 首次编译 battle_ui 约 295ms、select_ui 约 62ms，是打开选卡页
+# 与进入战斗时最大的单次卡顿来源（脚本编译完成后 select.tscn 同步 load 约 6ms、
+# battle.tscn 约 11ms）。开场是主场景、启动时本来就有一段黑屏，把两个脚本的 preload
+# 放在这里，把编译成本移到首帧之前，之后页面切换更跟手；不新增线程、不保留场景实例。
+const _WARM_BATTLE_UI := preload("res://scripts/ui/battle_ui.gd")
+const _WARM_SELECT_UI := preload("res://scripts/ui/select_ui.gd")
+const _WARM_START_UI := preload("res://scripts/ui/start_ui.gd")
 # 2026-12-02 用户裁决：仍用原片动画（VideoGen 生成动画被否决），仅轻度调色让观感更实。
-# 生成动画抽帧 intro_real/ 与源视频暂保留未引用，待用户确认后再清理。
+# 生成动画抽帧 intro_real/ 与源视频已于 2026-12-04 按用户批准清理，不再保留。
 const INTRO_FMT := "res://assets/intro/intro_%03d.jpg"
 
 # 轻度质感修正：降霓虹饱和 + 提对比 + 压最亮高光，削弱"发光卡通"感；
@@ -30,6 +37,17 @@ void fragment() {
 
 const KEEP_AHEAD := 12
 const KEEP_BEHIND := 3
+
+# 调色着色器只编译一次，避免每次进开场重新编译。
+static var _grade_mat: ShaderMaterial
+
+static func _grade_material() -> ShaderMaterial:
+	if _grade_mat == null:
+		var sh := Shader.new()
+		sh.code = INTRO_GRADE_CODE
+		_grade_mat = ShaderMaterial.new()
+		_grade_mat.shader = sh
+	return _grade_mat
 
 const T_FLASH_IN := 4.18
 const T_SWAP := 4.54
@@ -64,12 +82,9 @@ func _ready() -> void:
 		_shown = 0
 	else:
 		push_warning("opening: 缺少 %s，开场画面将保持黑屏" % (INTRO_FMT % 0))
-	var grade := Shader.new()
-	grade.code = INTRO_GRADE_CODE
-	var grade_mat := ShaderMaterial.new()
-	grade_mat.shader = grade
+	var grade_mat := _grade_material()
 	_video.material = grade_mat
-	if _audio.stream != null:
+	if _audio.stream != null and GameStateData.SOUND_ENABLED:
 		_audio.play()
 	for i in range(1, KEEP_AHEAD + 1):
 		_request_intro(i)
@@ -174,14 +189,19 @@ func _auto_advance() -> void:
 	_fade.color.a = 0.0
 	if not _headless:
 		_audio.volume_db = 0.0
-		if _audio.stream != null:
+		if _audio.stream != null and GameStateData.SOUND_ENABLED:
 			_audio.play()
 
 # --- 退出清理 --------------------------------------------------------------
 
 func _exit_tree() -> void:
 	# 切到起始页时可能还有线程预取在途；先取回再释放，避免退出时报资源泄漏。
+	# 已失败/无效的请求直接丢弃：对它 load_threaded_get 只会再刷一条错误。
 	for path in _requested.values():
-		ResourceLoader.load_threaded_get(str(path))
+		var p := str(path)
+		var st := ResourceLoader.load_threaded_get_status(p)
+		if st == ResourceLoader.THREAD_LOAD_FAILED or st == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+			continue
+		ResourceLoader.load_threaded_get(p)
 	_requested.clear()
 	_audio.stop()

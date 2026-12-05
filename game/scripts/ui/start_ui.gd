@@ -16,6 +16,15 @@ const CYAN := Color(0.31, 0.89, 1.0)
 const TEXT := Color(0.92, 0.95, 1.0)
 const TEXT_DIM := Color(0.62, 0.72, 0.86)
 
+# 骰盘几何/材质静态缓存：起始页每次进入都重建一遍圆台/两圈环/12 个刻度，
+# 尺寸只取决于 TRAY_SPREAD，缓存后重复进入不再重新生成网格。
+static var _tray_cyl: CylinderMesh
+static var _tray_mat: StandardMaterial3D
+static var _ring_meshes: Dictionary = {}
+static var _ring_mats: Dictionary = {}
+static var _tick_mesh: BoxMesh
+static var _tick_mat: StandardMaterial3D
+
 var _dice: Array[Die] = []
 var _rng := GameRng.new()
 var _rolling := false
@@ -97,50 +106,59 @@ func _build_dice() -> void:
 # 骰子停姿高度由 DiceRoll 固定为 0.9，台面取 -0.25，刚好托住八面骰的最低点。
 func _build_tray() -> void:
 	var deck := MeshInstance3D.new()
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = 4.62 * TRAY_SPREAD
-	cyl.bottom_radius = 4.82 * TRAY_SPREAD
-	cyl.height = 0.22
-	cyl.radial_segments = 96
-	cyl.rings = 1
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.07, 0.10, 0.16)
-	mat.roughness = 0.35
-	mat.metallic = 0.55
-	mat.metallic_specular = 0.5
-	deck.mesh = cyl
-	deck.material_override = mat
+	if _tray_cyl == null:
+		_tray_cyl = CylinderMesh.new()
+		_tray_cyl.top_radius = 4.62 * TRAY_SPREAD
+		_tray_cyl.bottom_radius = 4.82 * TRAY_SPREAD
+		_tray_cyl.height = 0.22
+		_tray_cyl.radial_segments = 96
+		_tray_cyl.rings = 1
+	if _tray_mat == null:
+		_tray_mat = StandardMaterial3D.new()
+		_tray_mat.albedo_color = Color(0.07, 0.10, 0.16)
+		_tray_mat.roughness = 0.35
+		_tray_mat.metallic = 0.55
+		_tray_mat.metallic_specular = 0.5
+	deck.mesh = _tray_cyl
+	deck.material_override = _tray_mat
 	deck.position = Vector3(0, -0.36, 0)
 	dice_roll.add_child(deck)
 	_add_ring(4.55 * TRAY_SPREAD, 4.68 * TRAY_SPREAD, -0.235, Color(0.16, 0.42, 0.60))
 	_add_ring(3.03 * TRAY_SPREAD, 3.11 * TRAY_SPREAD, -0.23, Color(0.30, 0.40, 0.55))
 	# 台面边缘的刻度块，增强“骰盘”机械感：12 个实例共用同一网格/材质
-	var tick_mesh := BoxMesh.new()
-	tick_mesh.size = Vector3(0.16 * TRAY_SPREAD, 0.02, 0.42 * TRAY_SPREAD)
-	var tick_mat := StandardMaterial3D.new()
-	tick_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	tick_mat.albedo_color = Color(0.30, 0.58, 0.85)
+	if _tick_mesh == null:
+		_tick_mesh = BoxMesh.new()
+		_tick_mesh.size = Vector3(0.16 * TRAY_SPREAD, 0.02, 0.42 * TRAY_SPREAD)
+	if _tick_mat == null:
+		_tick_mat = StandardMaterial3D.new()
+		_tick_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_tick_mat.albedo_color = Color(0.30, 0.58, 0.85)
 	for i in range(12):
 		var ang := TAU * float(i) / 12.0
 		var tick := MeshInstance3D.new()
-		tick.mesh = tick_mesh
-		tick.material_override = tick_mat
+		tick.mesh = _tick_mesh
+		tick.material_override = _tick_mat
 		tick.position = Vector3(cos(ang) * 4.18 * TRAY_SPREAD, -0.245, sin(ang) * 4.18 * TRAY_SPREAD)
 		tick.rotation.y = -ang
 		dice_roll.add_child(tick)
 
 func _add_ring(inner: float, outer: float, y: float, col: Color) -> void:
 	var ring := MeshInstance3D.new()
-	var torus := TorusMesh.new()
-	torus.inner_radius = inner
-	torus.outer_radius = outer
-	torus.rings = 96
-	torus.ring_segments = 16
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = col
-	ring.mesh = torus
-	ring.material_override = mat
+	var key := "%.3f/%.3f" % [inner, outer]
+	if not _ring_meshes.has(key):
+		var torus := TorusMesh.new()
+		torus.inner_radius = inner
+		torus.outer_radius = outer
+		torus.rings = 96
+		torus.ring_segments = 16
+		_ring_meshes[key] = torus
+	if not _ring_mats.has(col):
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.albedo_color = col
+		_ring_mats[col] = mat
+	ring.mesh = _ring_meshes[key]
+	ring.material_override = _ring_mats[col]
 	ring.position = Vector3(0, y, 0)
 	dice_roll.add_child(ring)
 

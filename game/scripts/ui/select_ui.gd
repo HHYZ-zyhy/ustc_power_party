@@ -7,7 +7,10 @@ extends Control
 
 const CYAN := Color(0.31, 0.89, 1.0)
 const AMBER := Color(1.0, 0.706, 0.329)
-const CARD_SIZE := Vector2(296, 226)
+const CARD_SIZE := Vector2(296, 234)
+# 属性区高度固定，卡片加高只增加「已选」角标下方的留白，避免三条属性被拉开。
+const CARD_STATS_HEIGHT := 122.0
+const CARD_TAG_BOTTOM_PAD := 8.0
 const CARD_ACCENTS := [
 	Color(0.31, 0.89, 1.0), Color(0.54, 0.48, 1.0), Color(0.37, 0.78, 1.0),
 	Color(0.48, 0.89, 0.77), Color(1.0, 0.71, 0.33), Color(0.77, 0.55, 1.0),
@@ -22,6 +25,7 @@ var _sel_yc: String = ""
 var _starting: bool = false
 var _lan_btn: Button
 var _net_bar: Label
+var _net_bar_text: String = ""   # 联机状态行当前文本（未变不重设）
 var _lan_dim: ColorRect
 var _lan_panel: PanelContainer
 var _lan_nick: LineEdit
@@ -53,6 +57,7 @@ var _focus_empty: StyleBoxEmpty
 @onready var info_label: RichTextLabel = %InfoLabel
 @onready var start_btn: Button = %StartBtn
 @onready var gauntlet_btn: Button = %GauntletBtn
+@onready var gauntlet_title: Label = %GauntletTitle
 @onready var gauntlet_hint: Label = %GauntletHint
 var glossary: GlossaryPanel
 
@@ -82,6 +87,7 @@ func _empty_focus() -> StyleBoxEmpty:
 
 # 主操作按钮：琥珀底 + 暖色辉光；禁用时退为暗色
 func _style_primary(b: Button, enabled: bool) -> void:
+	ButtonStyles.update_cursor(b, enabled and not b.disabled)
 	var key := "primary_on" if enabled else "primary_off"
 	if _style_skip(b, key):
 		return
@@ -216,7 +222,7 @@ func _make_char_card(id: String, cfg: Dictionary, accent: Color) -> Button:
 	var stats := VBoxContainer.new()
 	stats.name = "Stats"
 	stats.position = Vector2(26, 88)
-	stats.size = Vector2(CARD_SIZE.x - 52, CARD_SIZE.y - 104)
+	stats.size = Vector2(CARD_SIZE.x - 52, CARD_STATS_HEIGHT)
 	stats.add_theme_constant_override("separation", 2)
 	stats.mouse_filter = MOUSE_FILTER_IGNORE
 	b.add_child(stats)
@@ -238,8 +244,9 @@ func _make_char_card(id: String, cfg: Dictionary, accent: Color) -> Button:
 	tag.offset_left = -82.0
 	tag.offset_right = -16.0
 	# 角标贴卡片底边、放在三条属性条下方，避开长院系名（原先右上角会压住名称右端）。
-	tag.offset_top = CARD_SIZE.y - 22.0
-	tag.offset_bottom = CARD_SIZE.y
+	# 卡片加高后角标不贴死底边，下方留 8px 呼吸空间。
+	tag.offset_top = CARD_SIZE.y - 22.0 - CARD_TAG_BOTTOM_PAD
+	tag.offset_bottom = CARD_SIZE.y - CARD_TAG_BOTTOM_PAD
 	tag.mouse_filter = MOUSE_FILTER_IGNORE
 	var tag_lab := Label.new()
 	tag_lab.text = "已选"
@@ -355,6 +362,9 @@ func _atk_text(cfg: Dictionary) -> String:
 	return "?" if int(cfg.atk) == 0 else str(cfg.atk)
 
 func _ready() -> void:
+	# 彩蛋标记只应由战绩页「AI自动对战」消费；任何正常进入选卡都清掉，避免残留标记
+	# 让下一局普通对战误进 AI 表演赛。
+	GameStateData.exhibition_active = false
 	# 起始页「好友对决」只置一次性标记；已有会话（再来一局回选卡）也按联机模式处理。
 	var prompt_lan := GameStateData.lan_prompt
 	GameStateData.lan_prompt = false
@@ -392,6 +402,7 @@ func _ready() -> void:
 	var back_btn := get_node_or_null("%BackBtn") as Button
 	if back_btn != null:
 		back_btn.pressed.connect(_on_back)
+		ButtonStyles.update_cursor(back_btn, true)
 	glossary = GlossaryPanel.new()
 	add_child(glossary)
 	info_label.meta_clicked.connect(func(meta: Variant) -> void: glossary.open(str(meta)))
@@ -448,6 +459,7 @@ func _refresh_chars() -> void:
 		var b: Button = _char_btns[k]
 		_apply_card_style(b, _sel_char != "" and k == _sel_char)
 		b.disabled = _selection_locked
+		ButtonStyles.update_cursor(b, not b.disabled)
 	var pick := get_node_or_null("%PickCount") as Label
 	if pick != null:
 		pick.text = "共 %d 位 · 已选 %d" % [GameData.CHARACTERS.size(), 0 if _sel_char == "" else 1]
@@ -495,6 +507,7 @@ func _refresh_yc() -> void:
 		b.tooltip_text = ("本角色推荐曜彩骰（Excel H 列推荐，不强制）" if (not no_char and k == reco) else "")
 		var selected: bool = not no_char and _sel_yc != "" and k == _sel_yc
 		_apply_dice_style(b, selected, off, not no_char and k == reco)
+		ButtonStyles.update_cursor(b, not b.disabled)
 
 # Excel H 列推荐（gamedata.yc_reco）：仅展示给玩家参考，不强制。
 # 标签用弱色，名字用纯白，避免彩色名字在深色面板上发灰看不清。
@@ -520,7 +533,7 @@ func _update_info() -> void:
 		return
 	var cfg: Dictionary = GameData.CHARACTERS[_sel_char]
 	# 「已选」单独占一行；角色名/曜彩名用纯白，其余标签保持弱色，避免深色面板上发灰。
-	var head := "[color=#7C879B]已选[/color]\n[color=#FFFFFF][b]%s[/b][/color]\n[color=#C7D2E3]%s[/color]\n[color=#7C879B]角色被动[/color] [color=#B9C5D9]%s[/color]\n%s" % [
+	var head := "[color=#7C879B]已选[/color]\n[color=#FFFFFF]%s[/color]\n[color=#C7D2E3]%s[/color]\n[color=#7C879B]角色被动[/color] [color=#B9C5D9]%s[/color]\n%s" % [
 		cfg.name, _pool_text(cfg), cfg.intro, _reco_line(cfg)]
 	if _sel_yc == "" or not GameData.YAOCAI.has(_sel_yc):
 		# 无曜彩角色：上一条推荐行已说明「本院系无曜彩骰」，不再重复占一行。
@@ -553,6 +566,7 @@ func _build_lan_ui() -> void:
 	_lan_btn.tooltip_text = "同一局域网内两人对战"
 	_lan_btn.pressed.connect(_open_lan_panel)
 	_style_outline(_lan_btn)
+	ButtonStyles.update_cursor(_lan_btn, true)
 	box.add_child(_lan_btn)
 
 	_lan_dim = ColorRect.new()
@@ -629,6 +643,10 @@ func _build_lan_ui() -> void:
 	_lan_disconnect_btn.visible = false
 	_lan_disconnect_btn.pressed.connect(_on_lan_disconnect)
 	_style_outline(_lan_disconnect_btn)
+	ButtonStyles.update_cursor(_lan_host_btn, true)
+	ButtonStyles.update_cursor(_lan_join_btn, true)
+	ButtonStyles.update_cursor(_lan_close_btn, true)
+	ButtonStyles.update_cursor(_lan_disconnect_btn, true)
 	h.add_child(_lan_host_btn)
 	h.add_child(_lan_join_btn)
 	h.add_child(_lan_close_btn)
@@ -922,7 +940,11 @@ func _lan_start_failed(reason: String) -> void:
 func _on_lan_session_ended(reason: String, _local_winner: int) -> void:
 	_stop_countdown_ui()
 	var was_starting := _starting
-	_starting = false
+	# 正在切进战斗（START 已发出、场景切换排队中）时不能复位 _starting：否则同帧的
+	# 「返回 / 断开 / 作为主机」会通过守卫并关掉会话，战斗页拿到 LanSession.current == null
+	# 就退回单机 PVE。场景切换失败由 _lan_start_failed 统一复位。
+	if not was_starting:
+		_starting = false
 	if _lan_status != null:
 		_lan_status.text = reason
 	# 选卡页里的断线/联机结束已经没有可继续的会话：直接清掉，恢复单机/重新建房入口。
@@ -958,8 +980,15 @@ func _update_lan_controls() -> void:
 		# 单机选卡专属入口；联机/好友对决未连接时都不显示，避免误触单机挑战。
 		gauntlet_btn.visible = not _lan_mode and not connected
 		gauntlet_btn.disabled = _starting or not _can_start()
+		ButtonStyles.update_cursor(gauntlet_btn, not gauntlet_btn.disabled)
+		if gauntlet_title != null:
+			# 按钮文字改由子 Label 承载，禁用态需手动跟随，避免亮色标题看起来仍可点。
+			var title_mod := Color(1, 1, 1, 0.45) if gauntlet_btn.disabled else Color(1, 1, 1, 1)
+			if gauntlet_title.modulate != title_mod:
+				gauntlet_title.modulate = title_mod
 	if gauntlet_hint != null:
 		gauntlet_hint.visible = gauntlet_btn.visible if gauntlet_btn != null else false
+	ButtonStyles.update_cursor(start_btn, not start_btn.disabled)
 	if _starting:
 		return
 	if not connected:
@@ -968,7 +997,7 @@ func _update_lan_controls() -> void:
 			_lan_disconnect_btn.visible = false
 		if _lan_mode:
 			# 从「好友对决」进入但尚未建房/加入：不显示单机开始按钮，避免误开 PVE。
-			_net_bar.text = "联机模式｜请在「联机设置」中作为主机或加入主机"
+			_set_net_bar_text("联机模式｜请在「联机设置」中作为主机或加入主机")
 			start_btn.text = "准备"
 			start_btn.disabled = true
 		else:
@@ -985,8 +1014,8 @@ func _update_lan_controls() -> void:
 	var remote_state := "已准备" if remote_ready else ("未准备" if s.remote_ready() else "选择中")
 	if s.is_host() and s.client_peer_id == 0:
 		remote_state = "未连接"
-	_net_bar.text = "联机｜%s：%s（%s）　对手：%s（%s）" % [
-		s.role_text(), s.local_nick, local_state, s.remote_nick, remote_state]
+	_set_net_bar_text("联机｜%s：%s（%s）　对手：%s（%s）" % [
+		s.role_text(), s.local_nick, local_state, s.remote_nick, remote_state])
 	# 本地点了准备后即锁定选角；想改角色/曜彩先点「取消准备」，避免静默撤销准备。
 	var locked := s.local_click_ready() or s.countdown_active or s.both_click_ready() or s.game_active
 	_set_selection_locked(locked)
@@ -1000,6 +1029,14 @@ func _update_lan_controls() -> void:
 		start_btn.text = "准备"
 		start_btn.disabled = not (s.can_click_ready() and _can_start())
 	_style_primary(start_btn, not start_btn.disabled)
+
+# 联机状态行文本缓存：_update_lan_controls() 每次点角色/曜彩、每个 LAN 回调都会走到，
+# 文本未变就不重设 Label（RichTextLabel 重设文本会触发重新排版）。
+func _set_net_bar_text(text: String) -> void:
+	if _net_bar == null or _net_bar_text == text:
+		return
+	_net_bar_text = text
+	_net_bar.text = text
 
 # 准备/倒计时期间锁住角色与曜彩选择，避免用“准备时看到的旧选角”开局。
 func _set_selection_locked(locked: bool) -> void:
@@ -1040,6 +1077,8 @@ func _on_gauntlet() -> void:
 	_starting = true
 	gauntlet_btn.disabled = true
 	start_btn.disabled = true
+	ButtonStyles.update_cursor(gauntlet_btn, false)
+	ButtonStyles.update_cursor(start_btn, false)
 	GameStateData.lan_prompt = false
 	var err: int = get_tree().change_scene_to_file("res://scenes/battle.tscn")
 	if err != OK:
@@ -1068,6 +1107,8 @@ func _on_start() -> void:
 	_starting = true
 	start_btn.disabled = true
 	gauntlet_btn.disabled = true
+	ButtonStyles.update_cursor(start_btn, false)
+	ButtonStyles.update_cursor(gauntlet_btn, false)
 	GameStateData.clear_gauntlet()
 	GameStateData.char_id = _sel_char
 	GameStateData.yc_name = _sel_yc

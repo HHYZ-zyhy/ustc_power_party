@@ -45,15 +45,30 @@ func _make(bg: Color, border: Color, width: int) -> StyleBoxFlat:
 	sb.bg_color = bg
 	sb.border_color = border
 	sb.set_border_width_all(width)
-	sb.set_corner_radius_all(8)
+	sb.set_corner_radius_all(10)
+	# 软阴影把按钮从背景里托起来（gl_compatibility 没有屏幕纹理，用阴影近似层次）
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.32)
+	sb.shadow_size = 6
+	sb.shadow_offset = Vector2(0, 2)
 	sb.content_margin_left = 10.0
 	sb.content_margin_right = 10.0
 	sb.content_margin_top = 6.0
 	sb.content_margin_bottom = 6.0
 	return sb
 
+# 可点击控件统一光标：当前可用=手型，禁用/不可交互=默认箭头。
+# 禁用态的 Button 仍会响应 cursor_shape，因此必须在每次 enabled/disabled 变化后同步，
+# 不能只在创建时设一次（例如防守阶段的重投按钮、未选够的确认按钮）。
+static func update_cursor(c: Control, usable: bool) -> void:
+	var shape := Control.CURSOR_POINTING_HAND if usable else Control.CURSOR_ARROW
+	if c.mouse_default_cursor_shape != shape:
+		c.mouse_default_cursor_shape = shape
+
 # 主操作按钮：可用时金色描边 + 暖色底，不可用时暗色
 func apply_primary(b: Button, enabled: bool) -> void:
+	# 光标只看控件的实际 disabled：样式参数可能只是选用次级外观（如 LogClose），
+	# 不代表按钮不可点；真正不可用的按钮由调用方设置 disabled。
+	update_cursor(b, not b.disabled)
 	var cache_key := "primary_on" if enabled else "primary_off"
 	if _applied.get(b.get_instance_id(), "") == cache_key:
 		return
@@ -69,6 +84,7 @@ func apply_primary(b: Button, enabled: bool) -> void:
 
 # 次级按钮：选中金色；推荐金色文字；普通浅灰；禁用暗灰
 func apply(b: Button, selected: bool, disabled: bool = false, reco: bool = false) -> void:
+	update_cursor(b, not b.disabled)
 	var key := "dis" if disabled else ("sel" if selected else "off")
 	var cache_key := key + ("_reco" if reco else "")
 	if _applied.get(b.get_instance_id(), "") == cache_key:
