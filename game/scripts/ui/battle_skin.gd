@@ -23,8 +23,13 @@ func _on_summary_visibility_changed() -> void:
 
 func _apply_style() -> void:
 	# visibility_changed 可能在面板释放过程中触发；节点失效时直接跳过。
-	if _panel != null and is_instance_valid(_panel) and _panel.is_visible_in_tree():
-		_panel.add_theme_stylebox_override("panel", _get_style())
+	if _panel == null or not is_instance_valid(_panel) or not _panel.is_visible_in_tree():
+		return
+	# 场景已给战绩面板套了通用边框贴图（SB_frame）；只有被别处改回纯色样式时才覆盖，
+	# 避免两套样式参数各改各的、日后漂移。
+	if _panel.get_theme_stylebox("panel") is StyleBoxTexture:
+		return
+	_panel.add_theme_stylebox_override("panel", _get_style())
 
 func _get_style() -> StyleBoxFlat:
 	if _style != null:

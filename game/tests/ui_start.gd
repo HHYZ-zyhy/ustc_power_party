@@ -22,6 +22,10 @@ func _init() -> void:
 	var s: Node = current_scene
 	for i in range(10):
 		await process_frame
+	# 起始页可点控件统一手型：骰盘覆盖层与两张模式卡
+	assert(s.click_btn.mouse_default_cursor_shape == Control.CURSOR_POINTING_HAND)
+	assert(s.single_card.mouse_default_cursor_shape == Control.CURSOR_POINTING_HAND)
+	assert(s.friend_card.mouse_default_cursor_shape == Control.CURSOR_POINTING_HAND)
 	# 骰盘固定构成：2 顶刊论文（6 面 99）+ 2 普通六面 + 1 普通八面
 	assert(s._dice.size() == 5)
 	# 起始页骰子缩到接近战斗页大小（TRAY_SPREAD 越大骰子越小）；防止误改回 1.35
@@ -53,13 +57,20 @@ func _init() -> void:
 		frames += 1
 	assert(not s._rolling)
 	assert(s._roll_count == 1)
+	# 投骰视口空闲时停更（只保留最后一帧），避免隐藏的 760×360 3D 视口每帧渲染。
+	var roll_sv := (s.dice_roll as Node).get_parent() as SubViewport
+	assert(roll_sv != null)
+	assert(roll_sv.render_target_update_mode == SubViewport.UPDATE_ONCE)
 	s.click_btn.pressed.emit()
+	assert(s._rolling)
+	assert(roll_sv.render_target_update_mode == SubViewport.UPDATE_ALWAYS)
 	frames = 0
 	while s._rolling and frames < 240:
 		await process_frame
 		frames += 1
 	assert(not s._rolling)
 	assert(s._roll_count == 2)
+	assert(roll_sv.render_target_update_mode == SubViewport.UPDATE_ONCE)
 	# 好友对决：不再在起始页建会话，只切到选卡页并自动打开同一套联机浮层
 	s._on_friend()
 	frames = 0
@@ -71,6 +82,13 @@ func _init() -> void:
 	assert(current_scene._lan_dim.visible)
 	assert(current_scene._lan_btn.visible)
 	assert(current_scene._net_bar.visible)
+	assert(current_scene.start_btn.disabled)
+	assert(current_scene.start_btn.mouse_default_cursor_shape == Control.CURSOR_ARROW)
+	assert(current_scene.gauntlet_btn.mouse_default_cursor_shape == Control.CURSOR_ARROW)
+	assert(current_scene._lan_btn.mouse_default_cursor_shape == Control.CURSOR_POINTING_HAND)
+	assert(current_scene._lan_host_btn.mouse_default_cursor_shape == Control.CURSOR_POINTING_HAND)
+	assert(current_scene._lan_join_btn.mouse_default_cursor_shape == Control.CURSOR_POINTING_HAND)
+	assert((current_scene.get_node("%BackBtn") as Button).mouse_default_cursor_shape == Control.CURSOR_POINTING_HAND)
 	assert(current_scene._net_bar.text.contains("联机模式"))
 	current_scene._close_lan_panel()
 	assert(not current_scene._lan_dim.visible)

@@ -7,7 +7,8 @@ extends RefCounted
 # 2026-12-01：大厅改为「准备 + 3 秒同步倒计时」，新增 READY/COUNTDOWN 消息；
 # 旧客机没有准备握手，直接拒绝，避免一方等待另一方按钮。
 # v4：新增战斗内实时选骰预览（SELECTION），用于双方显示对手当前选骰合计。
-const VERSION := 4
+# v5：新增战斗内暂停同步（PAUSE/PAUSE_READY/PAUSE_STATE），双方都点继续后才恢复。
+const VERSION := 5
 const PORT := 42420
 const MAX_PACKET_BYTES := 65536
 const DEFAULT_NICK := "玩家"
@@ -58,6 +59,37 @@ static func valid_preview_ids(ids: Variant, max_count: int = 16) -> Array:
 		if out.size() >= max_count:
 			break
 	return out
+
+# 战斗意图结构校验：seq/type/phase/round 必须是预期标量，die_ids 只能是正整数 id。
+# 主机在交给 Battle 处理前先过这一层——坏包/版本不一致把字典塞进 seq/round 时，
+# 主机编排协程里的 int() 会抛错中断整局；结构不合格应回 ACK 拒绝而不是放行。
+static func valid_action(raw: Variant) -> bool:
+	if typeof(raw) != TYPE_DICTIONARY:
+		return false
+	var a: Dictionary = raw
+	if typeof(a.get("seq", null)) != TYPE_INT or int(a.get("seq", 0)) <= 0:
+		return false
+	if typeof(a.get("type", null)) != TYPE_STRING:
+		return false
+	if typeof(a.get("phase", null)) != TYPE_STRING:
+		return false
+	if typeof(a.get("round", null)) != TYPE_INT or int(a.get("round", 0)) <= 0:
+		return false
+	if a.has("die_ids"):
+		var ids: Variant = a["die_ids"]
+		if typeof(ids) != TYPE_ARRAY:
+			return false
+		for raw_id in ids:
+			if typeof(raw_id) != TYPE_INT or int(raw_id) <= 0:
+				return false
+	return true
+
+# 结构不合格的动作也要尽量回 ACK（seq 可读时），否则客机会一直等到 8 秒提示/60 秒判负。
+static func action_seq(raw: Variant) -> int:
+	if typeof(raw) != TYPE_DICTIONARY:
+		return 0
+	var v: Variant = (raw as Dictionary).get("seq", 0)
+	return int(v) if typeof(v) == TYPE_INT and int(v) > 0 else 0
 
 static func valid_selection(char_id: String, yc_name: String) -> bool:
 	if not GameData.CHARACTERS.has(char_id):

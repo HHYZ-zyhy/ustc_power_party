@@ -37,16 +37,23 @@ void fragment() {
 }
 """
 
+# 着色器与材质只编译一次：战斗/选卡每次进场景都重建会触发一次 shader 编译卡顿。
+static var _mat: ShaderMaterial
+
+static func _atmosphere_material() -> ShaderMaterial:
+	if _mat == null:
+		var sh := Shader.new()
+		sh.code = SHADER_CODE
+		_mat = ShaderMaterial.new()
+		_mat.shader = sh
+	return _mat
+
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if DisplayServer.get_name() == "headless":
 		visible = false
 		return
-	var sh := Shader.new()
-	sh.code = SHADER_CODE
-	var mat := ShaderMaterial.new()
-	mat.shader = sh
-	material = mat
+	material = _atmosphere_material()
 	var vig := get_node_or_null("../Vignette") as CanvasItem
 	if vig != null:
 		# 暗角呼吸：6.4s 一个循环，幅度很小，只让边缘"活"起来

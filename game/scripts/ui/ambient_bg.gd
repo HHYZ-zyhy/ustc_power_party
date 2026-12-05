@@ -43,6 +43,17 @@ var _requested: Dictionary = {}
 var _shown := -1
 var _m := 0.0
 
+# 分级/景深着色器只编译一次：战斗页每次进入都重建会重复编译。
+static var _grade_mat: ShaderMaterial
+
+static func _grade_material() -> ShaderMaterial:
+	if _grade_mat == null:
+		var sh := Shader.new()
+		sh.code = GRADE_CODE
+		_grade_mat = ShaderMaterial.new()
+		_grade_mat.shader = sh
+	return _grade_mat
+
 @onready var _video: TextureRect = $Video
 
 func _ready() -> void:
@@ -53,11 +64,7 @@ func _ready() -> void:
 		return
 	resized.connect(_layout)
 	_layout()
-	var grade := Shader.new()
-	grade.code = GRADE_CODE
-	var grade_mat := ShaderMaterial.new()
-	grade_mat.shader = grade
-	_video.material = grade_mat
+	_video.material = _grade_material()
 	var first := ResourceLoader.load(FMT % 0) as Texture2D
 	if first != null:
 		_textures[0] = first
@@ -106,9 +113,14 @@ func _layout() -> void:
 
 func _exit_tree() -> void:
 	# 把在途的线程加载取回来再走：否则请求挂在 ResourceLoader 里，
-	# 退出/切场景时报 ObjectDB 泄漏（数量随预取窗口浮动）
+	# 退出/切场景时报 ObjectDB 泄漏（数量随预取窗口浮动）。
+	# 已失败/无效的请求直接丢弃：对它 load_threaded_get 只会再刷一条错误。
 	for path in _requested.values():
-		ResourceLoader.load_threaded_get(str(path))
+		var p := str(path)
+		var st := ResourceLoader.load_threaded_get_status(p)
+		if st == ResourceLoader.THREAD_LOAD_FAILED or st == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+			continue
+		ResourceLoader.load_threaded_get(p)
 	_requested.clear()
 
 func _request(i: int) -> void:

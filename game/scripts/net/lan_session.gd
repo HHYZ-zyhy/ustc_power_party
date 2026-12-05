@@ -22,6 +22,9 @@ signal rematch_state(host_ready: bool, client_ready: bool)
 signal rematch_go
 signal countdown_started(seconds: float)
 signal countdown_cancelled
+# 战斗内暂停：paused=true 时弹出暂停层；local_ready/remote_ready 分别表示本地/对方
+# 是否已点「继续游戏」。主机端由 PAUSE_STATE 广播驱动，客机端按主机状态映射。
+signal pause_state_changed(paused: bool, local_ready: bool, remote_ready: bool)
 
 const SESSION_NAME := "LanSession"
 const PROTOCOL_VERSION := LanProtocol.VERSION
@@ -32,6 +35,9 @@ const READY_COUNTDOWN_SEC := 3.0
 # HELLO，都视为连接失败并释放客机位，避免 UI 永久忙碌或沉默连接占住唯一客机槽。
 const CONNECT_TIMEOUT_SEC := 20.0
 const HANDSHAKE_TIMEOUT_SEC := 15.0
+# 开局看门狗：START 已发出后客机必须在限定时间内回报战斗场景就绪（BATTLE_READY）。
+# 客机场景加载失败/崩溃时主机不能永久停在“等客机就绪”，超时按断线判负收局。
+const BATTLE_READY_TIMEOUT_SEC := 20.0
 
 static var current: LanSession = null
 
@@ -64,6 +70,10 @@ var client_battle_ready: bool = false
 var host_click_ready: bool = false
 var client_click_ready: bool = false
 var countdown_active: bool = false
+# 战斗内暂停状态（主机权威）：pause_active 期间双方冻结；两个 ready 都为 true 才恢复。
+var pause_active: bool = false
+var pause_host_ready: bool = false
+var pause_client_ready: bool = false
 
 var _peer: ENetMultiplayerPeer
 var _status: String = "未连接"
@@ -72,12 +82,15 @@ var _wired: bool = false
 var _connect_timer: Timer
 var _handshake_timer: Timer
 var _countdown_timer: Timer
+var _battle_ready_timer: Timer
 
 func _init() -> void:
 	_connect_timer = _make_timer(CONNECT_TIMEOUT_SEC, _on_connect_timeout)
 	_handshake_timer = _make_timer(HANDSHAKE_TIMEOUT_SEC, _on_handshake_timeout)
 	_countdown_timer = _make_timer(READY_COUNTDOWN_SEC, _on_countdown_timeout)
 	_countdown_timer.ignore_time_scale = true
+	_battle_ready_timer = _make_timer(BATTLE_READY_TIMEOUT_SEC, _on_battle_ready_timeout)
+	_battle_ready_timer.ignore_time_scale = true
 
 func _make_timer(sec: float, cb: Callable) -> Timer:
 	var t := Timer.new()
@@ -285,6 +298,8 @@ func _on_connection_failed() -> void:
 func _on_server_disconnected() -> void:
 	if not is_client() or _ended:
 		return
+	# 主机掉线时本端可能还停在暂停层：先解除暂停（paused=false）再走终局/断线流程。
+	_clear_pause_and_emit()
 	if finished:
 		# 对局结果已出、双方还在终局页时主机退出：只禁用“再来一局”，不再改胜负/计分。
 		_ended = true
@@ -330,6 +345,15 @@ func _stop_timers() -> void:
 		_connect_timer.stop()
 	if _handshake_timer != null:
 		_handshake_timer.stop()
+	if _battle_ready_timer != null:
+		_battle_ready_timer.stop()
+
+# 开局看门狗：客机迟迟不回报战斗场景就绪（加载失败/崩溃）时按断线判负，避免主机永久等待。
+func _on_battle_ready_timeout() -> void:
+	if not is_host() or not game_active or client_battle_ready or _ended:
+		return
+	_end_for_disconnect("客机未进入战斗场景（超时），判客机负", 0)
+	peer_lost.emit("客机未进入战斗场景")
 
 # 客机看门狗：从 create_client 到 HELLO_ACK 的整个握手阶段都算连接中。
 func _on_connect_timeout() -> void:
@@ -360,6 +384,7 @@ func _end_for_disconnect(reason: String, local_winner: int) -> void:
 	finished = true
 	_clear_ready_state()
 	_cancel_countdown(false)
+	_clear_pause_and_emit()
 	last_end_reason = reason
 	last_end_winner = local_winner
 	# 断线判负后立即停掉监听/连接；不保留旧 ENet 等待“重连”。
@@ -414,7 +439,7 @@ func _rpc_hello(version: int, nick: String) -> void:
 @rpc("authority", "call_remote", "reliable")
 func _rpc_hello_ack(version: int, host_nick: String, _client_index: int,
 		host_score: int, client_score: int) -> void:
-	if not is_client() or _ended:
+	if not is_client() or _ended or finished:
 		return
 	if version != PROTOCOL_VERSION:
 		_reset_peer_after_failure()
@@ -445,11 +470,20 @@ func enter_lobby() -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_lobby_enter() -> void:
-	if not is_host() or not handshake_done or game_active:
+	if not is_host() or not handshake_done or game_active or finished:
 		return
 	if multiplayer.get_remote_sender_id() != client_peer_id:
 		return
+	_on_client_lobby_enter()
+
+# 客机进入大厅的纯状态处理（RPC 校验后调用；单测可直接调用，不依赖真实 peer）。
+func _on_client_lobby_enter() -> void:
 	client_lobby_ready = true
+	# 客机每次（重新）进入大厅都要求重新点准备：清掉上一轮/上一次大厅可能残留的
+	# 客机 READY，避免只有主机一方点击准备时因旧标记直接开始倒计时。
+	client_click_ready = false
+	if countdown_active:
+		_cancel_countdown()
 	_broadcast_lobby()
 	_maybe_begin_countdown()
 
@@ -481,7 +515,7 @@ func set_local_selection(char_id: String, yc_name: String) -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_lobby_select(char_id: String, yc_name: String) -> void:
-	if not is_host() or not handshake_done or game_active:
+	if not is_host() or not handshake_done or game_active or finished:
 		return
 	if multiplayer.get_remote_sender_id() != client_peer_id:
 		return
@@ -527,7 +561,7 @@ func set_local_click_ready(ready: bool) -> String:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_lobby_ready(ready: bool) -> void:
-	if not is_host() or not handshake_done or game_active or _ended:
+	if not is_host() or not handshake_done or game_active or _ended or finished:
 		return
 	if multiplayer.get_remote_sender_id() != client_peer_id:
 		return
@@ -557,9 +591,10 @@ func _broadcast_lobby() -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_lobby_state(state: Dictionary) -> void:
-	if not is_client() or _ended or game_active:
+	if not is_client() or _ended or game_active or finished:
 		return
-	if int(state.get("version", -1)) != PROTOCOL_VERSION:
+	var version: Variant = state.get("version", -1)
+	if typeof(version) != TYPE_INT or int(version) != PROTOCOL_VERSION:
 		return
 	host_sel = {"char_id": str(state.get("host_char_id", "")), "yc_name": str(state.get("host_yc_name", ""))}
 	client_sel = {"char_id": str(state.get("client_char_id", "")), "yc_name": str(state.get("client_yc_name", ""))}
@@ -569,15 +604,21 @@ func _rpc_lobby_state(state: Dictionary) -> void:
 		host_click_ready = true
 		client_click_ready = true
 	else:
-		host_click_ready = bool(state.get("host_click_ready", false))
-		client_click_ready = bool(state.get("client_click_ready", false))
+		# bool() 对字典/数组会抛错（与快照 meta 同口径），只接受真正的布尔值。
+		var h_ready: Variant = state.get("host_click_ready", false)
+		var c_ready: Variant = state.get("client_click_ready", false)
+		host_click_ready = bool(h_ready) if typeof(h_ready) == TYPE_BOOL else false
+		client_click_ready = bool(c_ready) if typeof(c_ready) == TYPE_BOOL else false
 	lobby_changed.emit()
 
 # 双方都点了准备后，主机启动 3 秒倒计时；客机通过 RPC 同步开始显示。
+func _can_begin_countdown() -> bool:
+	return both_click_ready() and both_ready() and client_lobby_ready and client_peer_id != 0
+
 func _maybe_begin_countdown() -> void:
 	if not is_host() or countdown_active or game_active or _ended:
 		return
-	if not (both_click_ready() and both_ready() and client_lobby_ready and client_peer_id != 0):
+	if not _can_begin_countdown():
 		return
 	countdown_active = true
 	if _countdown_timer != null:
@@ -625,7 +666,7 @@ func _cancel_countdown(notify_client: bool = true) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_countdown_start(seconds: float) -> void:
-	if not is_client() or _ended or game_active:
+	if not is_client() or _ended or game_active or finished:
 		return
 	if not is_finite(seconds) or seconds <= 0.0 or seconds > 10.0:
 		return
@@ -638,7 +679,7 @@ func _rpc_countdown_start(seconds: float) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_countdown_cancel() -> void:
-	if not is_client() or _ended or game_active:
+	if not is_client() or _ended or game_active or finished:
 		return
 	if not countdown_active:
 		return
@@ -670,6 +711,8 @@ func host_start() -> String:
 	_reset_for_game()
 	if client_peer_id != 0:
 		_rpc_start.rpc_id(client_peer_id, payload)
+		# 客机进入战斗场景后必须回报 BATTLE_READY；超时按断线判负，避免主机永久等待。
+		_battle_ready_timer.start()
 	game_active = true
 	start_payload = payload
 	game_start.emit(payload)
@@ -693,7 +736,10 @@ func _reset_round_state() -> void:
 	_stop_countdown_local()
 	client_lobby_ready = false
 	client_battle_ready = false
+	_clear_pause_state()
 	start_payload = {}
+	if _battle_ready_timer != null:
+		_battle_ready_timer.stop()
 
 func _reset_for_game() -> void:
 	_reset_round_state()
@@ -702,9 +748,10 @@ func _reset_for_game() -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_start(payload: Dictionary) -> void:
-	if not is_client() or _ended:
+	if not is_client() or _ended or finished:
 		return
-	if int(payload.get("version", -1)) != PROTOCOL_VERSION:
+	var version: Variant = payload.get("version", -1)
+	if typeof(version) != TYPE_INT or int(version) != PROTOCOL_VERSION:
 		# 与握手拒绝同口径：清掉半开会话再通知选卡页，避免残留“联机中”状态。
 		_reset_peer_after_failure()
 		connection_failed.emit("开局协议版本不一致")
@@ -739,9 +786,12 @@ func _rpc_battle_ready() -> void:
 	if multiplayer.get_remote_sender_id() != client_peer_id:
 		return
 	client_battle_ready = true
+	if _battle_ready_timer != null:
+		_battle_ready_timer.stop()
 
 func send_action(action: Dictionary) -> int:
-	if not is_client() or not game_active:
+	# 暂停期间本端界面已冻结，不应再把意图发给主机（主机同样会回 ACK 拒绝）。
+	if not is_client() or not game_active or pause_active:
 		return 0
 	action_seq += 1
 	var payload := action.duplicate(true)
@@ -759,8 +809,18 @@ func _rpc_action(action: Dictionary) -> void:
 		return
 	if multiplayer.get_remote_sender_id() != client_peer_id:
 		return
+	# 暂停期间双方都冻结：再改权威状态会让两端画面/结算错位，统一回 ACK 拒绝，
+	# 客机收到后恢复输入（与“阶段已变化”的拒绝同口径），不把动作排进主机编排。
+	if pause_active:
+		send_action_ack(LanProtocol.action_seq(action), false, "对局已暂停")
+		return
+	# 结构先校验再入队：seq/round/die_ids 的类型错误如果拖到 battle_ui 里 int()，
+	# 会在主机编排协程中抛错并中断整局；这里统一回 ACK 拒绝，客机可重新操作。
+	if not LanProtocol.valid_action(action):
+		send_action_ack(LanProtocol.action_seq(action), false, "动作数据格式错误")
+		return
 	if not LanProtocol.payload_ok(action):
-		send_action_ack(int(action.get("seq", 0)), false, "动作数据过大")
+		send_action_ack(LanProtocol.action_seq(action), false, "动作数据过大")
 		return
 	action_received.emit(action)
 
@@ -768,6 +828,8 @@ func _rpc_action(action: Dictionary) -> void:
 # 仅 UI 提示，不参与权威结算；主机仍以 ACTION 里的完整 die_ids 校验提交。
 func send_selection_preview(ids: Array, round_no: int, phase: String) -> void:
 	if role == "" or _ended or finished or not handshake_done or not game_active:
+		return
+	if pause_active:
 		return
 	if round_no <= 0 or not is_peer_connected():
 		return
@@ -785,6 +847,9 @@ func send_selection_preview(ids: Array, round_no: int, phase: String) -> void:
 func _rpc_selection_preview(ids: Array, round_no: int, phase: String) -> void:
 	if _ended or finished or not handshake_done or not game_active:
 		return
+	# 暂停期间双方骰行都冻结，迟到的预览包直接丢弃，避免暂停层下继续跳动合计。
+	if pause_active:
+		return
 	if round_no <= 0 or (phase != "attack" and phase != "defense"):
 		return
 	var sender := multiplayer.get_remote_sender_id()
@@ -795,6 +860,124 @@ func _rpc_selection_preview(ids: Array, round_no: int, phase: String) -> void:
 		return
 	selection_preview_received.emit(LanProtocol.valid_preview_ids(ids), round_no, phase)
 
+# ---------------- RPC：战斗内暂停 ----------------
+# 客机请求暂停；主机收到后统一开始并广播，避免客机单方面冻结。
+func request_pause() -> void:
+	if not is_client() or _ended or finished or not handshake_done or not game_active:
+		return
+	if pause_active or not is_peer_connected():
+		return
+	_rpc_pause_request.rpc_id(1)
+
+# 主机暂停入口：立即广播给客机；若已暂停则只重发当前状态（重复点击/迟到请求）。
+func send_pause() -> void:
+	if not is_host() or _ended or finished or not handshake_done or not game_active:
+		return
+	if not pause_active:
+		pause_active = true
+		pause_host_ready = false
+		pause_client_ready = false
+		_broadcast_pause_state(true, false, false)
+	else:
+		_broadcast_pause_state(true, pause_host_ready, pause_client_ready)
+	_emit_pause_state()
+
+# 点击「继续游戏」：主机/客机各自记录 ready；主机在两个 ready 都到齐后广播恢复。
+func send_pause_ready() -> void:
+	if _ended or finished or not game_active or not pause_active or not handshake_done:
+		return
+	if is_host():
+		if pause_host_ready:
+			return
+		pause_host_ready = true
+		if pause_client_ready:
+			_resume_pause()
+		else:
+			_broadcast_pause_state(true, true, false)
+			_emit_pause_state()
+	elif is_client():
+		if pause_client_ready:
+			return
+		# 只有 RPC 真的发出去才记 ready：未连接时置位会让主机永远等不到恢复。
+		if not is_peer_connected():
+			return
+		pause_client_ready = true
+		_rpc_pause_ready.rpc_id(1)
+		_emit_pause_state()
+
+func _resume_pause() -> void:
+	pause_active = false
+	pause_host_ready = false
+	pause_client_ready = false
+	_broadcast_pause_state(false, false, false)
+	_emit_pause_state()
+
+func _broadcast_pause_state(paused: bool, host_ready: bool, client_ready: bool) -> void:
+	if client_peer_id != 0 and is_peer_connected():
+		_rpc_pause_state.rpc_id(client_peer_id, paused, host_ready, client_ready)
+
+func _clear_pause_state() -> void:
+	pause_active = false
+	pause_host_ready = false
+	pause_client_ready = false
+
+# 出结果/断线时收掉暂停层：界面只认 pause_state_changed(paused=false)，
+# 不清状态的话战绩页/断线提示会被暂停面板盖住，双方也会永远停在暂停态。
+func _clear_pause_and_emit() -> void:
+	if not pause_active:
+		return
+	_clear_pause_state()
+	_emit_pause_state()
+
+func _emit_pause_state() -> void:
+	if is_client():
+		pause_state_changed.emit(pause_active, pause_client_ready, pause_host_ready)
+	else:
+		pause_state_changed.emit(pause_active, pause_host_ready, pause_client_ready)
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_pause_request() -> void:
+	if not is_host() or _ended or finished or not handshake_done or not game_active:
+		return
+	var sender := 0
+	if multiplayer != null:
+		sender = multiplayer.get_remote_sender_id()
+	if sender != client_peer_id:
+		return
+	# 置标志 + 广播 + emit 与 send_pause() 完全相同，统一走主机暂停入口，避免两处漏改。
+	send_pause()
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_pause_ready() -> void:
+	if not is_host() or _ended or finished or not handshake_done or not game_active \
+			or not pause_active:
+		return
+	var sender := 0
+	if multiplayer != null:
+		sender = multiplayer.get_remote_sender_id()
+	if sender != client_peer_id:
+		return
+	if pause_client_ready:
+		return
+	pause_client_ready = true
+	if pause_host_ready:
+		_resume_pause()
+	else:
+		_broadcast_pause_state(true, false, true)
+		_emit_pause_state()
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_pause_state(paused: Variant, host_ready: Variant, client_ready: Variant) -> void:
+	if not is_client() or _ended or finished or not game_active or not handshake_done:
+		return
+	if typeof(paused) != TYPE_BOOL or typeof(host_ready) != TYPE_BOOL \
+			or typeof(client_ready) != TYPE_BOOL:
+		return
+	pause_active = bool(paused)
+	pause_host_ready = bool(host_ready)
+	pause_client_ready = bool(client_ready)
+	_emit_pause_state()
+
 # 主机校验客机意图后回执：客机据此清除 pending，或在被拒绝时恢复输入。
 func send_action_ack(seq: int, ok: bool, reason: String = "") -> void:
 	if not is_host() or seq <= 0:
@@ -804,7 +987,7 @@ func send_action_ack(seq: int, ok: bool, reason: String = "") -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_action_ack(seq: int, ok: bool, reason: String) -> void:
-	if not is_client() or _ended:
+	if not is_client() or _ended or finished:
 		return
 	action_ack.emit(seq, ok, reason)
 
@@ -849,7 +1032,13 @@ func send_result(result: Dictionary) -> void:
 	payload["version"] = PROTOCOL_VERSION
 	if not LanProtocol.payload_ok(payload):
 		return
-	var result_winner := int(payload.get("winner", -1))
+	# 与 _rpc_result 同口径：winner 会被战斗页直接读取，坏包不能让 int(字典) 在这里抛错。
+	var winner_v: Variant = payload.get("winner", -1)
+	if typeof(winner_v) != TYPE_INT:
+		return
+	var result_winner := int(winner_v)
+	# 结果已出：暂停层必须先解除，否则战绩页会被暂停面板盖住、双方停在暂停态。
+	_clear_pause_and_emit()
 	if result_winner == 0:
 		host_wins += 1
 	elif result_winner == 1:
@@ -867,9 +1056,18 @@ func send_result(result: Dictionary) -> void:
 func _rpc_result(result: Dictionary) -> void:
 	if not is_client() or _ended or finished:
 		return
-	if int(result.get("version", -1)) != PROTOCOL_VERSION:
+	var version: Variant = result.get("version", -1)
+	if typeof(version) != TYPE_INT or int(version) != PROTOCOL_VERSION:
 		return
-	var winner := int(result.get("winner", -1))
+	# winner/reason 会被战斗页直接读取：先验类型，坏包不能让 int()/str() 在 UI 路径抛错。
+	var winner_v: Variant = result.get("winner", -1)
+	if typeof(winner_v) != TYPE_INT:
+		return
+	var winner := int(winner_v)
+	if winner < -1 or winner > 1:
+		return
+	if typeof(result.get("reason", "")) != TYPE_STRING:
+		return
 	# 比分以主机 RESULT 里的 score 为准（主机是会话计分的权威）；旧包没有 score 时
 	# 才按 winner 本地累加，避免客机在漏掉上一局结果时与主机比分长期不一致。
 	var synced := false
@@ -886,6 +1084,7 @@ func _rpc_result(result: Dictionary) -> void:
 			client_wins += 1
 	game_active = false
 	finished = true
+	_clear_pause_and_emit()
 	latest_result = result.duplicate(true)
 	result_received.emit(result)
 
@@ -968,6 +1167,7 @@ func close_session(reason: String = "") -> void:
 	_shutdown_peer()
 	role = ""
 	game_active = false
+	_clear_pause_state()
 	latest_snapshot = {}
 	if current == self:
 		current = null

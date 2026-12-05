@@ -10,6 +10,9 @@ var round: int = 1
 var attacker: int = 0
 var rng: GameRng
 var log: Array = []
+# 战报事件序号：只增不减（log 达到 LOG_MAX 后会丢弃最旧条目，长度不再变化），
+# 界面据此判断“是否有新事件需要重建完整战报列表”。快照随 log 一起传递。
+var log_seq: int = 0
 var winner: int = -1
 
 var _ctx_a: Dictionary = {}
@@ -17,18 +20,27 @@ var _ctx_d: Dictionary = {}
 var atk_value: int = 0
 var def_value: int = 0
 var stats: Array = []
-# 逐次掉血事件（界面飘字/闪红用）：{target: 受击方索引, amount: 实际扣血, kind: main/combo/counter/instant/thorns/poison}
-# damage() 是唯一扣血入口，事件按发生顺序累积，界面自行记录已消费位置
+# 逐次掉血事件（界面飘字/闪红用）：{seq: 事件序号, target: 受击方索引, amount: 实际扣血, kind: main/combo/counter/instant/thorns/poison}
+# damage() 是唯一扣血入口，事件按发生顺序累积，界面按 seq 判断哪些还没消费
 var hits: Array = []
-# 逐次回血事件（界面蓝色 +N 飘字用）：{target: 受益方索引, amount: 实际回血}
+# 逐次回血事件（界面蓝色 +N 飘字用）：{seq: 事件序号, target: 受益方索引, amount: 实际回血}
 # heal() 是唯一回血入口；只记录实际增加量（满血/阵亡/KO 后不记录）
 var heals: Array = []
+# 两条事件流的累计序号（只增不减）。数组按 HP_EVENT_MAX 封顶后长度不再变化，
+# 界面不能再用「已消费到第几个下标」判断新事件（封顶后下标会停在上限），必须用 seq。
+var hits_seq: int = 0
+var heals_seq: int = 0
 # 稳定性守卫：每回合 settle/round_close 只允许一次，round_open 重置；
 # 提交/投掷的幂等分别由玩家字段 sel（非空=已提交）与 rolled（本回合已 roll_phase）判定
 var _settled: bool = false
 var _closed: bool = false
 
 const SNAPSHOT_VERSION := 1
+# 战报只保留最近 N 条：详细伤害/效果日志会随回合增长，必须有上限，避免 LAN 快照无限膨胀。
+const LOG_MAX := 200
+# 掉血/回血事件同样只保留最近 N 条：两条流会随回合单调增长，快照每阶段全量重发，
+# 不封顶的话超长对局会把包体积推向 64 KiB 上限。界面改用 seq 判断新事件，封顶不影响飘字。
+const HP_EVENT_MAX := 200
 
 # 快照玩家行的标量字段：写入前按此表校验类型（与 dice/ctx/stats/hits/heals 同口径），
 # 坏包不能把字符串/字典塞进 hp 等字段，再在结算或界面里崩溃。写入阶段复用同一份表，
@@ -37,6 +49,15 @@ const SNAPSHOT_INT_FIELDS := ["hp", "hp_max", "atk_perm", "def_perm", "atk_set",
 	"thorns", "poison", "def_pending", "yc_uses", "yc_triggered", "accum", "rerolls"]
 const SNAPSHOT_BOOL_FIELDS := ["field", "counter_round", "counter_pending", "unyielding_round",
 	"unyielding_used", "leap_perm", "leap_round", "yc_rolled", "rolled", "hack_pending"]
+# 快照顶层标量：同样要求 TYPE_INT。原先直接 int() 转换，坏包（浮点/字符串）会在
+# 恢复中途被截断或抛错，破坏「失败即不改任何状态」的原子性。
+const SNAPSHOT_TOP_INT_FIELDS := ["round", "winner", "attacker", "atk_value", "def_value", "log_seq",
+	"hits_seq", "heals_seq"]
+const SNAPSHOT_TOP_BOOL_FIELDS := ["_settled", "_closed"]
+# 上下文 flags 由 apply_fx 写入（combo_count / pierce / leech），settle 会直接当整数/
+# 布尔参与运算。快照恢复必须逐键校验类型；未知键同样拒绝（新增 flag 时同步这里）。
+const CTX_FLAG_INT_FIELDS := ["combo_count", "leech"]
+const CTX_FLAG_BOOL_FIELDS := ["pierce"]
 
 func _valid_idx(idx: int) -> bool:
 	return idx >= 0 and idx < players.size()
@@ -90,8 +111,11 @@ func setup(char_ids: Array, yc_names: Array, rng_obj: GameRng) -> bool:
 	rng = rng_obj
 	# 允许在同一对象上重开一局：日志/掉血/回血事件/胜负/回合数全部归零
 	log = []
+	log_seq = 0
 	hits = []
 	heals = []
+	hits_seq = 0
+	heals_seq = 0
 	winner = -1
 	round = 1
 	_settled = false
@@ -127,6 +151,12 @@ func _snapshot_ctx(ctx: Dictionary) -> Dictionary:
 		"bonus": int(ctx.get("bonus", 0)),
 		"face_points": int(ctx.get("face_points", 0)),
 	}
+
+# 快照只带最近 HP_EVENT_MAX 条掉血/回血事件；seq 保持连续，界面按 seq 判断新事件。
+func _tail_events(events: Array) -> Array:
+	if events.size() <= HP_EVENT_MAX:
+		return events.duplicate()
+	return events.slice(events.size() - HP_EVENT_MAX).duplicate()
 
 func snapshot() -> Dictionary:
 	if players.size() != 2:
@@ -175,8 +205,9 @@ func snapshot() -> Dictionary:
 		"version": SNAPSHOT_VERSION,
 		"round": int(round), "attacker": int(attacker), "winner": int(winner),
 		"players": player_rows, "dice": dice_rows,
-		"stats": stats.duplicate(true), "log": log.duplicate(), "hits": hits.duplicate(true),
-		"heals": heals.duplicate(true),
+		"stats": stats.duplicate(true), "log": log.duplicate(),
+		"hits": _tail_events(hits), "heals": _tail_events(heals),
+		"log_seq": int(log_seq), "hits_seq": int(hits_seq), "heals_seq": int(heals_seq),
 		"atk_value": int(atk_value), "def_value": int(def_value),
 		"_settled": _settled, "_closed": _closed,
 		"ctx_a": _snapshot_ctx(_ctx_a), "ctx_d": _snapshot_ctx(_ctx_d),
@@ -185,19 +216,44 @@ func snapshot() -> Dictionary:
 func _restore_ctx(src: Variant, dice_by_id: Dictionary) -> Variant:
 	if typeof(src) != TYPE_DICTIONARY:
 		return null
+	var flags_v: Variant = (src as Dictionary).get("flags", {})
+	var ids_v: Variant = (src as Dictionary).get("sel_ids", [])
+	var values_v: Variant = (src as Dictionary).get("values", [])
+	# restore_snapshot 已做整包校验；这里再自查一次，保证 _restore_ctx 未来被直接调用时
+	# 也不会因 typed 赋值/整型转换在坏数据上抛错（失败一律返回 null，由调用方原子拒绝）。
+	if typeof(flags_v) != TYPE_DICTIONARY or typeof(ids_v) != TYPE_ARRAY \
+			or typeof(values_v) != TYPE_ARRAY:
+		return null
+	for f in ["atk_value", "bonus", "face_points"]:
+		if typeof((src as Dictionary).get(f, 0)) != TYPE_INT:
+			return null
+	for v in (values_v as Array):
+		if typeof(v) != TYPE_INT:
+			return null
 	var ctx := _empty_ctx()
-	ctx.flags = (src.get("flags", {}) as Dictionary).duplicate(true)
-	var ids: Array = src.get("sel_ids", [])
+	ctx.flags = (flags_v as Dictionary).duplicate(true)
+	var ids: Array = ids_v
 	for raw_id in ids:
+		if typeof(raw_id) != TYPE_INT:
+			return null
 		var id := int(raw_id)
 		if not dice_by_id.has(id):
 			return null
 		ctx.sel.append(dice_by_id[id])
-	ctx.values = (src.get("values", []) as Array).duplicate(true)
-	ctx.atk_value = int(src.get("atk_value", 0))
-	ctx.bonus = int(src.get("bonus", 0))
-	ctx.face_points = int(src.get("face_points", 0))
+	ctx.values = (values_v as Array).duplicate(true)
+	ctx.atk_value = int((src as Dictionary).get("atk_value", 0))
+	ctx.bonus = int((src as Dictionary).get("bonus", 0))
+	ctx.face_points = int((src as Dictionary).get("face_points", 0))
 	return ctx
+
+func _append_log(line: String) -> void:
+	# 空行没有信息量，还会浪费快照体积；统一在这里过滤。
+	if line.strip_edges() == "":
+		return
+	log.append(line)
+	log_seq += 1
+	while log.size() > LOG_MAX:
+		log.pop_front()
 
 func _swap_log_view(text: String) -> String:
 	# 客机视图置换后，log 里的 player0/player1 与 p0/p1 也要跟着换，
@@ -210,11 +266,19 @@ func _swap_log_view(text: String) -> String:
 func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 	if view_idx < 0 or view_idx > 1:
 		return false
-	if int(data.get("version", -1)) != SNAPSHOT_VERSION:
+	if typeof(data.get("version", null)) != TYPE_INT or int(data["version"]) != SNAPSHOT_VERSION:
 		return false
-	var src_players: Array = data.get("players", [])
-	var src_dice: Array = data.get("dice", [])
-	var src_stats: Array = data.get("stats", [])
+	# 顶层容器先验类型：typed 变量赋值 Dictionary/字符串/整数到 Array 会在运行时抛
+	# "Trying to assign value..." 并中断函数，坏包就不再是「原子拒绝」而是错误刷屏。
+	var src_players_v: Variant = data.get("players", [])
+	var src_dice_v: Variant = data.get("dice", [])
+	var src_stats_v: Variant = data.get("stats", [])
+	if typeof(src_players_v) != TYPE_ARRAY or typeof(src_dice_v) != TYPE_ARRAY \
+			or typeof(src_stats_v) != TYPE_ARRAY:
+		return false
+	var src_players: Array = src_players_v
+	var src_dice: Array = src_dice_v
+	var src_stats: Array = src_stats_v
 	if src_players.size() != 2 or src_stats.size() != 2:
 		return false
 
@@ -232,23 +296,32 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 		if typeof(row) != TYPE_DICTIONARY:
 			return false
 		var rd: Dictionary = row
-		var did := int(rd.get("id", -1))
+		# 骰行内所有参与数值运算的字段必须先验类型：直接 int()/str() 一个字典/数组
+		# 会抛 "Invalid call" 并中断校验函数，坏包就不再是「原子拒绝」而是错误刷屏。
+		var did_v: Variant = rd.get("id", -1)
+		var sides_v: Variant = rd.get("sides", 0)
+		var face_v: Variant = rd.get("face", -1)
+		var value_v: Variant = rd.get("value", 0)
+		if typeof(did_v) != TYPE_INT or typeof(sides_v) != TYPE_INT \
+				or typeof(face_v) != TYPE_INT or typeof(value_v) != TYPE_INT:
+			return false
+		var did := int(did_v)
 		if did <= 0 or specs_by_id.has(did):
 			return false
-		var sides := int(rd.get("sides", 0))
+		var sides := int(sides_v)
 		if not Die.CHAIN.has(sides):
 			return false
 		var yc := str(rd.get("yaocai", ""))
 		if yc != "" and not GameData.YAOCAI.has(yc):
 			return false
-		var face := int(rd.get("face", -1))
+		var face := int(face_v)
 		if yc != "":
 			var faces: Array = GameData.YAOCAI[yc].faces
 			if face < -1 or face >= faces.size():
 				return false
 		elif face != -1:
 			return false
-		var value := int(rd.get("value", 0))
+		var value := int(value_v)
 		if value < 0 or (yc == "" and value > sides):
 			return false
 		if yc != "" and face >= 0 and value != int(GameData.YAOCAI[yc].faces[face].points):
@@ -282,12 +355,17 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 			return false
 		var seen_dice := {}
 		for raw_id in dice_ids:
+			# id 列表元素必须是整数：int(字典/数组) 会抛错，绕过「失败即不改状态」约定。
+			if typeof(raw_id) != TYPE_INT:
+				return false
 			var did := int(raw_id)
 			if not specs_by_id.has(did) or seen_dice.has(did) or dice_owner.has(did):
 				return false
 			seen_dice[did] = true
 			dice_owner[did] = view_i
 		for raw_id in sel_ids:
+			if typeof(raw_id) != TYPE_INT:
+				return false
 			if not specs_by_id.has(int(raw_id)):
 				return false
 		var strength: Variant = sp.get("strength", [])
@@ -321,29 +399,24 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 
 	# 选骰归属要在双方 dice_ids 全部登记后再检查：否则 player0 的 sel 指向 player1 的骰
 	# 会因为 player1 尚未登记而漏过。重复 id 同样拒绝（会造成同一颗骰重复计分）。
+	var sel_owner := {}   # die id -> 选中它的玩家（跨双方查重）
 	for view_i in range(2):
 		var seen_sel := {}
 		for raw_id in player_sel_ids[view_i]:
+			if typeof(raw_id) != TYPE_INT:
+				return false
 			var sid := int(raw_id)
 			if seen_sel.has(sid):
 				return false
 			seen_sel[sid] = true
 			if dice_owner.has(sid) and int(dice_owner[sid]) != view_i:
 				return false
-
-	for src_ctx in [data.get("ctx_a", {}), data.get("ctx_d", {})]:
-		if typeof(src_ctx) != TYPE_DICTIONARY:
-			return false
-		var rc: Dictionary = src_ctx
-		var flags: Variant = rc.get("flags", {})
-		var values: Variant = rc.get("values", [])
-		var ctx_ids: Variant = rc.get("sel_ids", [])
-		if typeof(flags) != TYPE_DICTIONARY or typeof(values) != TYPE_ARRAY \
-				or typeof(ctx_ids) != TYPE_ARRAY:
-			return false
-		for raw_id in ctx_ids:
-			if not specs_by_id.has(int(raw_id)):
+			# 回合收尾被移出骰池的曜彩骰不在任何 dice_ids 里，归属只能靠选骰表判断：
+			# 同一颗骰同时进双方选骰会让 settle 把它同时计入攻防值。
+			if sel_owner.has(sid):
 				return false
+			sel_owner[sid] = view_i
+
 	if typeof(src_stats[0]) != TYPE_DICTIONARY or typeof(src_stats[1]) != TYPE_DICTIONARY:
 		return false
 	# 战绩页会直接读 stats[i].dmg_dealt/dmg_taken 与 fx 的键值；嵌套字段同样先校验，
@@ -370,16 +443,43 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 	for h in raw_hits:
 		if typeof(h) != TYPE_DICTIONARY:
 			return false
-		var hit_target := int((h as Dictionary).get("target", -1))
-		var hit_amount := int((h as Dictionary).get("amount", 0))
+		var hd: Dictionary = h
+		if typeof(hd.get("target", null)) != TYPE_INT or typeof(hd.get("amount", null)) != TYPE_INT \
+				or typeof(hd.get("seq", null)) != TYPE_INT:
+			return false
+		var hit_target := int(hd["target"])
+		var hit_amount := int(hd["amount"])
 		if hit_target < 0 or hit_target > 1 or hit_amount < 0:
 			return false
 	for h in raw_heals:
 		if typeof(h) != TYPE_DICTIONARY:
 			return false
-		var heal_target := int((h as Dictionary).get("target", -1))
-		var heal_amount := int((h as Dictionary).get("amount", 0))
+		var hl: Dictionary = h
+		if typeof(hl.get("target", null)) != TYPE_INT or typeof(hl.get("amount", null)) != TYPE_INT \
+				or typeof(hl.get("seq", null)) != TYPE_INT:
+			return false
+		var heal_target := int(hl["target"])
+		var heal_amount := int(hl["amount"])
 		if heal_target < 0 or heal_target > 1 or heal_amount < 0:
+			return false
+	for f in SNAPSHOT_TOP_INT_FIELDS:
+		if data.has(f) and typeof(data[f]) != TYPE_INT:
+			return false
+	# 事件 seq 必须连续并以 hits_seq/heals_seq 结尾：界面用「总数 - 长度 + 1」反推未消费
+	# 事件的起点，跳号或倒序的坏包会让飘字重复或漏播。
+	var hits_total := int(data.get("hits_seq", raw_hits.size()))
+	var heals_total := int(data.get("heals_seq", raw_heals.size()))
+	if hits_total < raw_hits.size() or heals_total < raw_heals.size():
+		return false
+	for i in range(raw_hits.size()):
+		if int((raw_hits[i] as Dictionary)["seq"]) != hits_total - (raw_hits.size() - 1 - i):
+			return false
+	for i in range(raw_heals.size()):
+		if int((raw_heals[i] as Dictionary)["seq"]) != heals_total - (raw_heals.size() - 1 - i):
+			return false
+	# _settled/_closed 会被 round_close/settle 幂等守卫直接读取；bool() 一个字典同样会抛错。
+	for f in SNAPSHOT_TOP_BOOL_FIELDS:
+		if data.has(f) and typeof(data[f]) != TYPE_BOOL:
 			return false
 	var new_winner := int(data.get("winner", -1))
 	var new_attacker := int(data.get("attacker", 0))
@@ -391,6 +491,71 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 		if new_winner >= 0:
 			new_winner = 1 - new_winner
 		new_attacker = 1 - new_attacker
+
+	# ctx 校验放在写入阶段之前，并且必须覆盖 _restore_ctx 的全部失败条件：
+	# 写入阶段会先改写被复用的 Die，之后才调用 _restore_ctx；若它在这些校验之外失败，
+	# 就会留下「新点数 + 旧血量/旧选骰」的错位状态，破坏「失败即不改状态」。
+	# 归属不能用当前 attacker 判断：round_close 会翻转 attacker，而 _ctx_a/_ctx_d 仍指向
+	# 上一回合的选骰，闭回合快照里 ctx_a 属于「旧攻击方」。因此只校验「同一 ctx 的骰
+	# 必须同属一方，且攻防两个 ctx 不能同属一方」。
+	var ctx_seen := {}     # die id -> 引用它的 ctx（同一颗骰不能被两个 ctx 同时引用）
+	var ctx_owner := {}    # ctx_key -> 归属 view（该 ctx 的骰都判不出归属时为 -1）
+	for ctx_key in ["ctx_a", "ctx_d"]:
+		var src_ctx: Variant = data.get(ctx_key, {})
+		if typeof(src_ctx) != TYPE_DICTIONARY:
+			return false
+		var rc: Dictionary = src_ctx
+		var flags: Variant = rc.get("flags", {})
+		var values: Variant = rc.get("values", [])
+		var ctx_ids: Variant = rc.get("sel_ids", [])
+		if typeof(flags) != TYPE_DICTIONARY or typeof(values) != TYPE_ARRAY \
+				or typeof(ctx_ids) != TYPE_ARRAY:
+			return false
+		# flags 的取值会被 settle 直接参与整数/布尔运算：字符串/字典混进来会在
+		# 「int(combo_count)」或「leech > 0」处抛错；未知键也不接受（结构必须严格）。
+		var flag_dict: Dictionary = flags
+		for key in flag_dict:
+			if typeof(key) != TYPE_STRING and typeof(key) != TYPE_STRING_NAME:
+				return false
+			var fk := str(key)
+			var fv: Variant = flag_dict[key]
+			if fk in CTX_FLAG_INT_FIELDS:
+				if typeof(fv) != TYPE_INT or int(fv) < 0:
+					return false
+			elif fk in CTX_FLAG_BOOL_FIELDS:
+				if typeof(fv) != TYPE_BOOL:
+					return false
+			else:
+				return false
+		# values 参与瞬伤按对结算，只接受整数（快照由 Battle 生成，不会出现其他类型）。
+		for v in values:
+			if typeof(v) != TYPE_INT:
+				return false
+		var owner := -1
+		for raw_id in ctx_ids:
+			if typeof(raw_id) != TYPE_INT or not specs_by_id.has(int(raw_id)):
+				return false
+			var cid := int(raw_id)
+			if ctx_seen.has(cid):
+				return false
+			ctx_seen[cid] = ctx_key
+			# 骰池里的骰看 dice_owner；被移出骰池的曜彩骰只能看选骰表；都判不出就不参与归属校验。
+			var o := -1
+			if dice_owner.has(cid):
+				o = int(dice_owner[cid])
+			elif sel_owner.has(cid):
+				o = int(sel_owner[cid])
+			if o >= 0:
+				if owner >= 0 and owner != o:
+					return false
+				owner = o
+		ctx_owner[ctx_key] = owner
+		for f in ["atk_value", "bonus", "face_points"]:
+			if typeof(rc.get(f, 0)) != TYPE_INT:
+				return false
+	if int(ctx_owner["ctx_a"]) >= 0 and int(ctx_owner["ctx_d"]) >= 0 \
+			and int(ctx_owner["ctx_a"]) == int(ctx_owner["ctx_d"]):
+		return false
 
 	# 全部校验通过：此时才复用/创建 Die，并写回玩家骰子引用。
 	var dice_by_id := {}
@@ -442,22 +607,33 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 		if view_idx == 1:
 			row["target"] = 1 - int(row.get("target", 0))
 		new_hits.append(row)
+	while new_hits.size() > HP_EVENT_MAX:
+		new_hits.pop_front()
 	var new_heals: Array = []
 	for h in data.get("heals", []):
 		var row: Dictionary = (h as Dictionary).duplicate(true)
 		if view_idx == 1:
 			row["target"] = 1 - int(row.get("target", 0))
 		new_heals.append(row)
+	while new_heals.size() > HP_EVENT_MAX:
+		new_heals.pop_front()
 	var new_log: Array = []
 	for line in data.get("log", []):
 		var s := str(line)
 		new_log.append(_swap_log_view(s) if view_idx == 1 else s)
+	# 恢复侧同样按 LOG_MAX 封顶：被改坏/伪造的超长日志不能撑爆客机内存与后续快照体积。
+	while new_log.size() > LOG_MAX:
+		new_log.pop_front()
 
 	players = new_players
 	stats = new_stats
 	hits = new_hits
 	heals = new_heals
+	hits_seq = hits_total
+	heals_seq = heals_total
 	log = new_log
+	# log_seq 是累计计数，至少不能小于当前保留条数，否则界面会误判“没有新事件”。
+	log_seq = maxi(int(data.get("log_seq", new_log.size())), new_log.size())
 	round = maxi(1, int(data.get("round", 1)))
 	attacker = new_attacker
 	winner = new_winner
@@ -478,14 +654,14 @@ static func pool_count(p: Dictionary) -> int:
 		n += int(p.cfg.pool.get(sides, 0))
 	return n
 
-func atk_eff(p: Dictionary) -> int:
-	var base: int
-	if p.atk_set >= 0:
-		base = p.atk_set
-	else:
-		base = p.cfg.atk + p.atk_perm
-	# 等级增加上限 = 角色普通骰子数量（用户裁决 2026-10-13）
+# 攻击等级的唯一口径（静态，结算/界面/AI 共用）：atk_set 优先，否则 cfg.atk + atk_perm，
+# 再按普通骰数封顶（用户裁决 2026-10-13）。AI 此前自行相加不封顶，口径会漂移。
+static func atk_level(p: Dictionary) -> int:
+	var base: int = int(p.atk_set) if int(p.atk_set) >= 0 else int(p.cfg.atk) + int(p.atk_perm)
 	return mini(base, pool_count(p))
+
+func atk_eff(p: Dictionary) -> int:
+	return atk_level(p)
 
 func def_eff(p: Dictionary) -> int:
 	return mini(p.cfg.def + p.def_perm, pool_count(p))
@@ -496,7 +672,7 @@ func strength_total(p: Dictionary) -> int:
 		s += e.n
 	return s
 
-func heal(p: Dictionary, n: int, idx: int = -1) -> int:
+func heal(p: Dictionary, n: int, idx: int = -1, kind: String = "heal") -> int:
 	if winner >= 0:
 		return 0   # KO 后所有效果停止（含治疗）
 	if n <= 0 or p.hp <= 0:
@@ -509,7 +685,9 @@ func heal(p: Dictionary, n: int, idx: int = -1) -> int:
 		# 避免两名玩家字典内容相同时 players.find() 命中错误目标。
 		var target: int = idx if _valid_idx(idx) else players.find(p)
 		if target >= 0:
-			heals.append({"target": target, "amount": actual})
+			heals_seq += 1
+			heals.append({"seq": heals_seq, "target": target, "amount": actual})
+			_append_log("heal target player%d amount %d kind %s" % [target, actual, kind])
 	return actual
 
 func damage(p: Dictionary, n: int, idx: int, dealer: int = -1, kind: String = "") -> int:
@@ -533,10 +711,15 @@ func damage(p: Dictionary, n: int, idx: int, dealer: int = -1, kind: String = ""
 	if dealer >= 0:
 		stats[dealer].dmg_dealt += actual
 	if actual > 0:
-		hits.append({"target": idx, "amount": actual, "kind": kind})
+		hits_seq += 1
+		hits.append({"seq": hits_seq, "target": idx, "amount": actual, "kind": kind})
+		var log_kind: String = kind if kind != "" else "main"
+		var dealer_txt: String = "none" if dealer < 0 else "player%d" % dealer
+		_append_log("dmg dealer %s target player%d amount %d kind %s" % [
+			dealer_txt, idx, actual, log_kind])
 	if p.hp <= 0 and winner < 0:
 		winner = 1 - idx
-		log.append("KO: player%d" % idx)
+		_append_log("KO: player%d" % idx)
 	return actual
 
 # 骰点总和：结算、AI、界面预览/总计共用的唯一口径
@@ -595,49 +778,91 @@ static func eval_cond(c: Dictionary, p: Dictionary, sel: Array, ctx: Dictionary)
 		"accum_ge": return p.accum >= c.n
 	return false
 
+func _log_fx(holder_idx: int, op: String, n: int = 0, pct: int = 0) -> void:
+	_append_log("fx holder player%d op %s n %d pct %d" % [holder_idx, op, n, pct])
+
 func apply_fx(fx: Dictionary, holder: Dictionary, holder_idx: int, opp: Dictionary, ctx: Dictionary) -> void:
 	# ctx 允许是最小上下文（on_damaged/round_end 不建完整 commit 上下文）：缺键补默认值
 	if not ctx.has("flags"):
 		ctx["flags"] = {}
 	var flags: Dictionary = ctx.flags
 	stats[holder_idx].fx[fx.op] = stats[holder_idx].fx.get(fx.op, 0) + 1
+	var fx_n: int = int(fx.get("n", 0))
+	var fx_pct: int = int(fx.get("pct", 0))
 	match fx.op:
 		# 多来源连击叠加（用户裁决 2026-11-11）：每个来源各记 1 段，settle() 逐段结算
-		"combo": flags.combo_count = flags.get("combo_count", 0) + 1
-		"pierce": flags.pierce = true
-		"atk_add": ctx.bonus = ctx.get("bonus", 0) + fx.n
+		"combo":
+			flags.combo_count = flags.get("combo_count", 0) + 1
+			_log_fx(holder_idx, "combo", fx_n)
+		"pierce":
+			flags.pierce = true
+			_log_fx(holder_idx, "pierce", fx_n)
+		"atk_add":
+			ctx.bonus = ctx.get("bonus", 0) + fx_n
+			_log_fx(holder_idx, "atk_add", fx_n)
 		"upgrade_sel":
 			for d in ctx.get("sel", []):
 				if not d.is_yaocai():
 					d.upgrade()
-		"hack": holder.hack_pending = true
-		"instant": damage(opp, fx.n, 1 - holder_idx, holder_idx, "instant")
-		"instant_per_pair": damage(opp, pairs_count(ctx.get("values", [])) * fx.n, 1 - holder_idx, holder_idx, "instant")
-		"thorns": holder.thorns += fx.n
-		"field": holder.field = true
-		"unyielding": holder.unyielding_round = true
+			_log_fx(holder_idx, "upgrade_sel", fx_n)
+		"hack":
+			holder.hack_pending = true
+			_log_fx(holder_idx, "hack", fx_n)
+		"instant":
+			damage(opp, fx_n, 1 - holder_idx, holder_idx, "instant")
+		"instant_per_pair":
+			damage(opp, pairs_count(ctx.get("values", [])) * fx_n, 1 - holder_idx, holder_idx, "instant")
+		"thorns":
+			holder.thorns += fx_n
+			_log_fx(holder_idx, "thorns", fx_n)
+		"field":
+			holder.field = true
+			_log_fx(holder_idx, "field", fx_n)
+		"unyielding":
+			holder.unyielding_round = true
+			_log_fx(holder_idx, "unyielding", fx_n)
 		"unyielding_once":
 			if not holder.unyielding_used:
 				holder.unyielding_used = true
 				holder.unyielding_round = true
-		"heal_same": heal(holder, int(ctx.get("face_points", 0)), holder_idx)
-		"heal": heal(holder, fx.n, holder_idx)
-		"strength": holder.strength.append({"n": fx.n, "expire": round + 1})
-		"strength_set": holder.strength = [{"n": int(int(ctx.get("atk_value", 0)) * fx.pct / 100.0), "expire": -1}]
-		"leech": flags.leech = fx.pct
+				_log_fx(holder_idx, "unyielding_once", fx_n)
+		"heal_same":
+			heal(holder, int(ctx.get("face_points", 0)), holder_idx, "heal_same")
+		"heal":
+			heal(holder, fx_n, holder_idx, "heal")
+		"strength":
+			holder.strength.append({"n": fx_n, "expire": round + 1})
+			_log_fx(holder_idx, "strength", fx_n)
+		"strength_set":
+			holder.strength = [{"n": int(int(ctx.get("atk_value", 0)) * fx_pct / 100.0), "expire": -1}]
+			_log_fx(holder_idx, "strength_set", fx_n, fx_pct)
+		"leech":
+			flags.leech = fx_pct
+			_log_fx(holder_idx, "leech", fx_n, fx_pct)
 		"yaocai_use_add":
 			if not holder.yc_rolled:
-				holder.yc_uses += fx.n
-		"leap_perm": holder.leap_perm = true
-		"atk_level_add": holder.atk_perm += fx.n
+				holder.yc_uses += fx_n
+				_log_fx(holder_idx, "yaocai_use_add", fx_n)
+		"leap_perm":
+			holder.leap_perm = true
+			_log_fx(holder_idx, "leap_perm", fx_n)
+		"atk_level_add":
+			holder.atk_perm += fx_n
+			_log_fx(holder_idx, "atk_level_add", fx_n)
 		"def_level_add":
 			if fx.get("dur", "") == "next_defense":
-				holder.def_pending += fx.n
+				holder.def_pending += fx_n
 			else:
-				holder.def_perm += fx.n
-		"counter": holder.counter_pending = true
-		"atk_level_set": holder.atk_set = fx.n
-		"mingding": pass
+				holder.def_perm += fx_n
+			_log_fx(holder_idx, "def_level_add", fx_n)
+		"counter":
+			holder.counter_pending = true
+			_log_fx(holder_idx, "counter", fx_n)
+		"atk_level_set":
+			holder.atk_set = fx_n
+			_log_fx(holder_idx, "atk_level_set", fx_n)
+		"mingding":
+			pass
 
 # 可用性判定唯一实现：yaocai_reason() 返回 "" 即当前可用。
 # 旧实现两份条件链（布尔版/中文原因版）容易在新增使用条件时漂移。
@@ -701,7 +926,7 @@ func roll_yaocai(idx: int, phase: String) -> bool:
 	p.yc_uses -= 1
 	p.yc_rolled = true
 	stats[idx].fx["yaocai"] = stats[idx].fx.get("yaocai", 0) + 1
-	log.append("yc roll p%d %s face%d=%d" % [idx, p.yc_name, d.face, d.value])
+	_append_log("yc roll p%d %s face%d=%d" % [idx, p.yc_name, d.face, d.value])
 	return true
 
 func rerolls_left(idx: int) -> int:
@@ -938,6 +1163,7 @@ func _apply_leap(idx: int) -> void:
 	if targets.size() > 0:
 		var pick: Die = targets[rng.randi_range(0, targets.size() - 1)]
 		pick.value = pick.sides
+		_log_fx(idx, "leap_apply", pick.sides)
 
 # 结算前骇入：把对手已选骰中点数最大的一颗（并列随机取）变为 2；不作用于曜彩骰
 func _apply_hacks() -> void:
@@ -946,7 +1172,7 @@ func _apply_hacks() -> void:
 		if not p.hack_pending:
 			continue
 		p.hack_pending = false
-		var best_v := 0
+		var best_v := -1
 		var targets: Array = []
 		for die in players[1 - i].sel:
 			if die.is_yaocai():
@@ -959,6 +1185,7 @@ func _apply_hacks() -> void:
 		if targets.size() > 0:
 			var pick: Die = targets[rng.randi_range(0, targets.size() - 1)]
 			pick.value = 2
+			_log_fx(i, "hack_apply", 2)
 
 func _empty_summary() -> Dictionary:
 	return {"dmg": 0, "dmg2": 0, "combo_n": 0, "counter": 0, "atk": 0, "def": 0, "pierce": false}
@@ -1017,7 +1244,7 @@ func settle() -> Dictionary:
 		_eval_on_damaged(D, d, A, dmg)
 	# 一方 KO 后所有效果不再结算（用户裁决 2026-10-16）：虹吸/中毒与连击/反击/受伤被动口径一致
 	if winner < 0 and _ctx_a.flags.get("leech", 0) > 0:
-		heal(A, int(dmg * _ctx_a.flags.leech / 100.0), a)
+		heal(A, int(dmg * _ctx_a.flags.leech / 100.0), a, "leech")
 	# 多来源连击叠加（用户裁决 2026-11-11）：N 个来源 = 主伤害之后再结算 N 段连击
 	# （少年班/物理学院被动 + 重复试验面 4+连击可同时触发）；每段独立判定 KO/受伤被动/虹吸
 	var combo_n: int = int(_ctx_a.flags.get("combo_count", 0))
@@ -1031,7 +1258,7 @@ func settle() -> Dictionary:
 		if winner < 0:
 			_eval_on_damaged(D, d, A, dmg2)
 		if winner < 0 and _ctx_a.flags.get("leech", 0) > 0:
-			heal(A, int(dmg2 * _ctx_a.flags.leech / 100.0), a)
+			heal(A, int(dmg2 * _ctx_a.flags.leech / 100.0), a, "leech")
 	# 洞穿无视一切防御（用户 2026-11-10 重申）：防御值不参与伤害，也不满足「防御值更大」的反击条件，
 	# 带洞穿的攻击不再触发对方反击
 	if winner < 0 and D.counter_round and def_value > atk_value and not summary.pierce:

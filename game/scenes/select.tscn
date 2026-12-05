@@ -213,7 +213,7 @@ color = Color(0.086, 0.129, 0.227, 1)
 offset_left = 44.0
 offset_top = 165.0
 offset_right = 1283.0
-offset_bottom = 883.0
+offset_bottom = 905.0
 horizontal_scroll_mode = 0
 
 [node name="CharsGrid" type="GridContainer" parent="CharScroll"]
@@ -275,22 +275,48 @@ theme_override_font_sizes/normal_font_size = 18
 bbcode_enabled = true
 scroll_active = true
 
-[node name="GauntletHint" type="Label" parent="RightPanel/PanelBody"]
-unique_name_in_owner = true
-layout_mode = 2
-theme_override_colors/font_color = Color(1, 0.72, 0.38, 1)
-theme_override_colors/font_outline_color = Color(0.01, 0.02, 0.05, 0.9)
-theme_override_constants/outline_size = 3
-theme_override_font_sizes/font_size = 17
-text = "高难挑战 · 一命连战其余学院 AI（输一场即失败）"
-horizontal_alignment = 1
-
 [node name="GauntletBtn" type="Button" parent="RightPanel/PanelBody"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 58)
+custom_minimum_size = Vector2(0, 70)
 layout_mode = 2
 theme_override_font_sizes/font_size = 24
+text = ""
+
+[node name="GauntletTitle" type="Label" parent="RightPanel/PanelBody/GauntletBtn"]
+unique_name_in_owner = true
+layout_mode = 1
+anchor_right = 1.0
+offset_bottom = 38.0
+grow_horizontal = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.62, 0.86, 0.96, 1)
+theme_override_font_sizes/font_size = 24
 text = "单挑中科大"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="GauntletHint" type="Label" parent="RightPanel/PanelBody/GauntletBtn"]
+unique_name_in_owner = true
+layout_mode = 1
+anchor_top = 0.5
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_bottom = -2.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.72, 0.38, 1)
+theme_override_colors/font_outline_color = Color(0.01, 0.02, 0.05, 0.9)
+theme_override_constants/outline_size = 2
+theme_override_font_sizes/font_size = 15
+text = "高难挑战 · 一命连战其余学院 AI（输一场即失败）"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="GauntletGap" type="Control" parent="RightPanel/PanelBody"]
+custom_minimum_size = Vector2(0, 6)
+layout_mode = 2
+mouse_filter = 2
 
 [node name="StartBtn" type="Button" parent="RightPanel/PanelBody"]
 unique_name_in_owner = true

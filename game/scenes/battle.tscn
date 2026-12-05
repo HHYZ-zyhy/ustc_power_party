@@ -1,4 +1,4 @@
-[gd_scene load_steps=19 format=3]
+[gd_scene load_steps=27 format=3]
 
 [ext_resource type="Script" path="res://scripts/ui/battle_ui.gd" id="1"]
 [ext_resource type="Script" path="res://scripts/ui/dice_roll.gd" id="2"]
@@ -8,6 +8,25 @@
 [ext_resource type="Script" path="res://scripts/ui/ambient_bg.gd" id="6"]
 [ext_resource type="Script" path="res://scripts/ui/battle_skin.gd" id="7"]
 [ext_resource type="Script" path="res://scripts/ui/battle_atmosphere.gd" id="8"]
+[ext_resource type="Texture2D" path="res://assets/ui/pause_panel_bg.png" id="9"]
+[ext_resource type="Texture2D" path="res://assets/ui/pause_emblem.png" id="10"]
+[ext_resource type="Texture2D" path="res://assets/ui/panel_frame.png" id="11"]
+[ext_resource type="Texture2D" path="res://assets/ui/summary_emblem_win.png" id="12"]
+[ext_resource type="Texture2D" path="res://assets/ui/summary_emblem_lose.png" id="13"]
+[ext_resource type="Texture2D" path="res://assets/ui/icon_pause.png" id="14"]
+
+[sub_resource type="StyleBoxEmpty" id="SB_pause_clear"]
+
+[sub_resource type="StyleBoxTexture" id="SB_frame"]
+texture = ExtResource("11")
+texture_margin_left = 64.0
+texture_margin_top = 44.0
+texture_margin_right = 64.0
+texture_margin_bottom = 44.0
+content_margin_left = 72.0
+content_margin_top = 50.0
+content_margin_right = 72.0
+content_margin_bottom = 54.0
 
 [sub_resource type="StyleBoxFlat" id="SB_panel"]
 bg_color = Color(0.051, 0.078, 0.141, 0.86)
@@ -679,6 +698,24 @@ theme_override_styles/pressed = SubResource("SB_btn_hover")
 theme_override_styles/disabled = SubResource("SB_btn_dis")
 text = "确认选骰"
 
+[node name="PauseBtn" type="Button" parent="."]
+unique_name_in_owner = true
+offset_left = 1772.0
+offset_top = 22.0
+offset_right = 1880.0
+offset_bottom = 58.0
+focus_mode = 0
+theme_override_colors/font_color = Color(0.82, 0.88, 0.98, 1)
+theme_override_font_sizes/font_size = 16
+theme_override_styles/normal = SubResource("SB_btn")
+theme_override_styles/hover = SubResource("SB_btn_hover")
+theme_override_styles/pressed = SubResource("SB_btn_hover")
+theme_override_styles/disabled = SubResource("SB_btn_dis")
+text = "暂停"
+icon = ExtResource("14")
+expand_icon = true
+tooltip_text = "暂停游戏"
+
 [node name="RailEChip" type="PanelContainer" parent="."]
 offset_left = 44.0
 offset_top = 118.0
@@ -690,13 +727,6 @@ theme_override_styles/panel = SubResource("SB_chip")
 [node name="RailEHBox" type="HBoxContainer" parent="RailEChip"]
 layout_mode = 2
 theme_override_constants/separation = 10
-
-[node name="RailENum" type="Label" parent="RailEChip/RailEHBox"]
-layout_mode = 2
-size_flags_vertical = 4
-theme_override_colors/font_color = Color(0.31, 0.89, 1, 1)
-theme_override_font_sizes/font_size = 24
-text = "01"
 
 [node name="RailEText" type="VBoxContainer" parent="RailEChip/RailEHBox"]
 layout_mode = 2
@@ -726,13 +756,6 @@ theme_override_styles/panel = SubResource("SB_chip")
 [node name="RailPHBox" type="HBoxContainer" parent="RailPChip"]
 layout_mode = 2
 theme_override_constants/separation = 10
-
-[node name="RailPNum" type="Label" parent="RailPChip/RailPHBox"]
-layout_mode = 2
-size_flags_vertical = 4
-theme_override_colors/font_color = Color(0.31, 0.89, 1, 1)
-theme_override_font_sizes/font_size = 24
-text = "02"
 
 [node name="RailPText" type="VBoxContainer" parent="RailPChip/RailPHBox"]
 layout_mode = 2
@@ -776,12 +799,12 @@ unique_name_in_owner = true
 visible = false
 anchor_left = 1.0
 anchor_right = 1.0
-offset_left = -620.0
+offset_left = -680.0
 offset_top = 100.0
 offset_right = -40.0
-offset_bottom = 600.0
+offset_bottom = 620.0
 grow_horizontal = 0
-theme_override_styles/panel = SubResource("SB_popup")
+theme_override_styles/panel = SubResource("SB_frame")
 
 [node name="YcVBox" type="VBoxContainer" parent="YcPopup"]
 layout_mode = 2
@@ -839,6 +862,73 @@ theme_override_styles/hover = SubResource("SB_btn_hover")
 theme_override_styles/pressed = SubResource("SB_btn_hover")
 text = "关闭"
 
+[node name="LogView" type="Control" parent="."]
+unique_name_in_owner = true
+visible = false
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="LogDim" type="ColorRect" parent="LogView"]
+unique_name_in_owner = true
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0, 0, 0, 0.55)
+
+[node name="LogPanel" type="PanelContainer" parent="LogView"]
+unique_name_in_owner = true
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -600.0
+offset_top = -380.0
+offset_right = 600.0
+offset_bottom = 380.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_styles/panel = SubResource("SB_frame")
+
+[node name="LogVBox" type="VBoxContainer" parent="LogView/LogPanel"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="LogTitle" type="Label" parent="LogView/LogPanel/LogVBox"]
+layout_mode = 2
+horizontal_alignment = 1
+theme_override_colors/font_color = Color(0.93, 0.96, 1, 1)
+theme_override_font_sizes/font_size = 30
+text = "战报"
+
+[node name="LogHint" type="Label" parent="LogView/LogPanel/LogVBox"]
+layout_mode = 2
+horizontal_alignment = 1
+theme_override_colors/font_color = Color(0.62, 0.68, 0.8, 1)
+theme_override_font_sizes/font_size = 16
+text = "对局事件按时间顺序记录，最新在最下方"
+
+[node name="LogRich" type="RichTextLabel" parent="LogView/LogPanel/LogVBox"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+bbcode_enabled = true
+scroll_following = true
+theme_override_colors/default_color = Color(0.84, 0.87, 0.94, 1)
+theme_override_constants/line_separation = 5
+theme_override_font_sizes/normal_font_size = 20
+
+[node name="LogClose" type="Button" parent="LogView/LogPanel/LogVBox"]
+unique_name_in_owner = true
+layout_mode = 2
+custom_minimum_size = Vector2(0, 56)
+theme_override_font_sizes/font_size = 22
+text = "关闭"
+
 [node name="SummaryView" type="Control" parent="."]
 unique_name_in_owner = true
 visible = false
@@ -868,7 +958,24 @@ offset_right = 520.0
 offset_bottom = 260.0
 grow_horizontal = 2
 grow_vertical = 2
-theme_override_styles/panel = SubResource("SB_sum")
+theme_override_styles/panel = SubResource("SB_frame")
+
+[node name="SumEmblem" type="TextureRect" parent="SummaryView"]
+unique_name_in_owner = true
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = 380.0
+offset_top = -280.0
+offset_right = 520.0
+offset_bottom = -140.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+expand_mode = 1
+stretch_mode = 5
 
 [node name="SumVBox" type="VBoxContainer" parent="SummaryView/SumPanel"]
 layout_mode = 2
@@ -896,6 +1003,103 @@ layout_mode = 2
 custom_minimum_size = Vector2(0, 64)
 theme_override_font_sizes/font_size = 24
 text = "返回选卡"
+
+[node name="PauseLayer" type="Control" parent="."]
+unique_name_in_owner = true
+visible = false
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 0
+
+[node name="PauseDim" type="ColorRect" parent="PauseLayer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.01, 0.02, 0.04, 0.72)
+
+[node name="PausePanel" type="PanelContainer" parent="PauseLayer"]
+anchor_left = 0.25
+anchor_top = 0.25
+anchor_right = 0.75
+anchor_bottom = 0.75
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_styles/panel = SubResource("SB_pause_clear")
+
+[node name="PauseArt" type="TextureRect" parent="PauseLayer/PausePanel"]
+layout_mode = 2
+mouse_filter = 2
+texture = ExtResource("9")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="PauseMargin" type="MarginContainer" parent="PauseLayer/PausePanel"]
+layout_mode = 2
+theme_override_constants/margin_left = 48
+theme_override_constants/margin_top = 32
+theme_override_constants/margin_right = 48
+theme_override_constants/margin_bottom = 32
+
+[node name="PauseVBox" type="VBoxContainer" parent="PauseLayer/PausePanel/PauseMargin"]
+layout_mode = 2
+theme_override_constants/separation = 18
+alignment = 1
+
+[node name="PauseEmblem" type="TextureRect" parent="PauseLayer/PausePanel/PauseMargin/PauseVBox"]
+custom_minimum_size = Vector2(210, 139)
+layout_mode = 2
+mouse_filter = 2
+texture = ExtResource("10")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="PauseTitle" type="Label" parent="PauseLayer/PausePanel/PauseMargin/PauseVBox"]
+unique_name_in_owner = true
+layout_mode = 2
+horizontal_alignment = 1
+theme_override_colors/font_color = Color(0.93, 0.96, 1, 1)
+theme_override_font_sizes/font_size = 44
+text = "游戏暂停"
+
+[node name="PauseStatus" type="Label" parent="PauseLayer/PausePanel/PauseMargin/PauseVBox"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.72, 0.92, 1)
+theme_override_font_sizes/font_size = 19
+text = "对局已暂停"
+
+[node name="PauseSpacer" type="Control" parent="PauseLayer/PausePanel/PauseMargin/PauseVBox"]
+custom_minimum_size = Vector2(0, 8)
+layout_mode = 2
+
+[node name="PauseButtons" type="HBoxContainer" parent="PauseLayer/PausePanel/PauseMargin/PauseVBox"]
+layout_mode = 2
+alignment = 1
+theme_override_constants/separation = 24
+
+[node name="PauseBackBtn" type="Button" parent="PauseLayer/PausePanel/PauseMargin/PauseVBox/PauseButtons"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(240, 56)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "返回选卡"
+
+[node name="PauseResumeBtn" type="Button" parent="PauseLayer/PausePanel/PauseMargin/PauseVBox/PauseButtons"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(240, 56)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "继续游戏"
 
 [node name="Bgm" type="AudioStreamPlayer" parent="."]
 stream = ExtResource("5")

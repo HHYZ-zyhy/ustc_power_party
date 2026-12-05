@@ -9,6 +9,10 @@ static var yc_name: String = ""
 # 用来打开同一套联机设置浮层；单机/联机不再维护两份不同的选卡界面。
 static var lan_prompt: bool = false
 
+# 全局声音开关（2026-12-04 用户要求关闭全部声音）：bgm.gd 与 opening.gd 的所有
+# 播放点都读这一处；改回 true 即恢复开场音轨与选卡/战斗 BGM。
+const SOUND_ENABLED := false
+
 # 单机挑战模式「单挑中科大」：按选卡顺序依次挑战除自己外的所有学院 AI。
 # 每场 Battle.setup 重置双方满血；输任意一场即整轮失败，全部胜利才通关。
 static var gauntlet_active: bool = false
@@ -19,6 +23,10 @@ static var gauntlet_char_id: String = "" # 玩家本轮固定角色
 static var gauntlet_yc_name: String = "" # 玩家本轮固定曜彩
 static var gauntlet_cleared: bool = false
 static var gauntlet_failed: bool = false
+
+# 通关「单挑中科大」后的彩蛋：AI 自动对战（双方都由 AI 操作，随机两个学院）。
+# 只在战绩页点击「AI自动对战」时置 true；战斗页读取后消费，返回选卡/普通入口会清掉。
+static var exhibition_active: bool = false
 
 # 清空挑战状态；保留 char_id/yc_name，返回选卡页时仍恢复玩家上次选择。
 static func clear_gauntlet() -> void:

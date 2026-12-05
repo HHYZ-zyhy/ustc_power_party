@@ -1,6 +1,6 @@
 extends SceneTree
 
-# 布局截图工具：依次截取选卡 / 战斗 / 选中骰 / 我方已选块 / 曜彩弹窗 / 效果显示 / 战绩页七张
+# 布局截图工具：依次截取选卡 / 战斗 / 选中骰 / 投骰瞬间 / 我方已选块 / 曜彩弹窗 / 效果显示 / 完整战报 / 战绩页九张
 # godot --path . -s res://tests/shot.gd
 
 const UiDriver = preload("res://tests/ui_driver.gd")
@@ -66,6 +66,21 @@ func _init() -> void:
 		await process_frame
 	await RenderingServer.frame_post_draw
 	root.get_texture().get_image().save_png(frames_dir + "shot_dice_selected.png")
+	# 投骰瞬间：不 await 异步演出函数，等 RollView 显示并翻滚若干帧后抓中间帧；
+	# 随后等演出自然收层，再继续后面的已选块/弹窗/战绩截图。
+	ui._animate_roll(pick, 0)
+	for i in range(24):
+		await process_frame
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png(frames_dir + "shot_roll.png")
+	var roll_waited := 0
+	while ui.roll_view.visible and roll_waited < 600:
+		await process_frame
+		roll_waited += 1
+	if ui.roll_view.visible:
+		push_error("shot: 投骰演出未在 600 帧内结束")
+		quit(1)
+		return
 	# 我方提交后：所选骰子移到右下块、合计在骰子上方；模拟对手选骰中，核对中心红圈。
 	ui._sel.clear()
 	me.sel = pick.slice(0, mini(2, pick.size()))
@@ -99,6 +114,18 @@ func _init() -> void:
 		await process_frame
 	root.get_texture().get_image().save_png(frames_dir + "shot_glossary.png")
 	ui.glossary.visible = false
+	# 完整战报：补几条代表性事件（只写日志，不改 HP/骰面），核对伤害/瞬伤/升级/虹吸的
+	# 中文句式与着色；真实对局中同一份 battle.log 由核心层自动记录。
+	ui.battle._append_log("dmg dealer player0 target player1 amount 7 kind main")
+	ui.battle._append_log("dmg dealer player1 target player0 amount 3 kind instant")
+	ui.battle._append_log("fx holder player0 op upgrade_sel n 0 pct 0")
+	ui.battle._append_log("heal target player0 amount 4 kind leech")
+	ui.refresh()
+	ui._open_log_view()
+	for i in range(10):
+		await process_frame
+	root.get_texture().get_image().save_png(frames_dir + "shot_log.png")
+	ui._close_log_view()
 	# 战绩页必须来自真实对局：自动替人类打完（含曜彩/重投），沿用 _run 的汇总逻辑，
 	# 不再手工摆 stats/winner（旧截图因此显示「总回合数 0」、承受伤害 0）
 	var reached: bool = await _play_to_summary(ui)
