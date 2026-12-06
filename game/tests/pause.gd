@@ -75,6 +75,7 @@ func _init() -> void:
 	ui._lan = fake_lan
 	ui._on_lan_pause_state(true, false, false)
 	assert(ui._paused and ui.pause_layer.visible)
+	fake_lan.pause_client_ready = true   # 模拟会话层已接受 ready（离线无 peer 不会真发 RPC）
 	ui._on_pause_resume()
 	assert(ui._pause_ready_local)
 	assert(ui.pause_title.text == "等待对方继续")
@@ -91,7 +92,7 @@ func _init() -> void:
 	assert(not ui._paused and not ui.pause_layer.visible)
 	assert(is_equal_approx(Engine.time_scale, 1.0))
 
-	# 客机点暂停但主机没回包：请求期间立即禁用暂停键并提示；5 秒后由 _process 兜底解锁
+	# 客机点暂停但主机没回包：请求期间立即禁用暂停键并提示；5 秒计时兜底解锁
 	# （不能只依赖 refresh 里的超时检查，主机不回包时可能一直没有刷新）。
 	fake_lan.pause_active = false
 	ui._on_pause_pressed()
@@ -103,6 +104,12 @@ func _init() -> void:
 		await process_frame
 	assert(not ui._pause_request_pending)
 	assert(not ui.pause_btn.disabled)
+
+	# 终局/断线到达时，等待主机确认的 pending 也必须立刻作废（计时器不能再刷新结算页）。
+	ui._on_pause_pressed()
+	assert(ui._pause_request_pending)
+	ui._force_unpause_for_end()
+	assert(not ui._pause_request_pending)
 
 	ui._lan = null
 	fake_lan.free()

@@ -202,6 +202,12 @@ func _init() -> void:
 	assert(ui._lan_anim_queue.is_empty())
 	assert(ui.dice_row.visible)
 	assert(ui._human_active)
+	# anim_ids 元素类型错误（非整数）不能入队：否则 _lan_dice_by_ids 的 int({}) 会中断
+	# 客机编排协程，之后所有快照/结果都收不到。坏包整段动画跳过即可。
+	var type_meta := bad_meta.duplicate(true)
+	type_meta["anim_ids"] = [{}]
+	ui._apply_net_snapshot(b.snapshot(), type_meta, 5)
+	assert(ui._lan_anim_queue.is_empty(), "非整数 anim_id 不得入队")
 	# 实时选骰预览入口：只接受对手当前回合/阶段、本地不在选骰、id 属于对手骰池的包
 	var tgt: Die = ui.battle.players[1].dice[0]
 	var tgt2: Die = ui.battle.players[1].dice[1]

@@ -1,7 +1,8 @@
 extends Node
 
-# battle_ui.gd 的 _show_summary() 会把结算面板写死成中性灰样式；
-# 这里在面板每次显示时覆盖回 Night-Lab 深色玻璃，与整页视觉一致。
+# 战绩面板的正式样式已由 battle.tscn 的 SB_frame（通用边框贴图）提供；
+# 本脚本只保留“若别处把面板改回纯色 StyleBox 时”的 Night-Lab 深色玻璃兜底，
+# 不再主动覆盖贴图边框。修改结算面板样式时优先改场景 SB_frame。
 
 var _panel: PanelContainer
 var _style: StyleBoxFlat
