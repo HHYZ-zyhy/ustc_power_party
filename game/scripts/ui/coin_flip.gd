@@ -322,6 +322,12 @@ func _landing_accent(t: float) -> void:
 			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	_accent_tween = accent
 
+# 等待 tween 结束/被取消。Tween.kill() 不会发 finished（Godot 4），若直接
+# await tween.finished，skip() 后 play() 协程会永久悬挂；这里按帧检查 gen/有效性。
+func _await_tween(tw: Tween, gen: int) -> void:
+	while gen == _gen and is_inside_tree() and tw.is_valid() and tw.is_running():
+		await get_tree().process_frame
+
 # 播放一次抛硬币。face 决定最后落在哪一面；auto_hide=true 时结果停留 RESULT_HOLD_TIME
 # 后淡出并隐藏。速度 speed>1 会同步压缩淡入/抛掷/结果停留（测试/快进用）。
 func play(face: int, auto_hide: bool = false, speed: float = 1.0) -> void:
@@ -341,8 +347,9 @@ func play(face: int, auto_hide: bool = false, speed: float = 1.0) -> void:
 	_tween = intro
 	intro.tween_property(self, "modulate:a", 1.0, INTRO_FADE * t) \
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	await intro.finished
-	_tween = null
+	await _await_tween(intro, gen)
+	if _tween == intro:
+		_tween = null
 	if gen != _gen or not is_inside_tree():
 		return
 	var final_rot := _rest_angle(_face)
@@ -367,8 +374,9 @@ func play(face: int, auto_hide: bool = false, speed: float = 1.0) -> void:
 		.set_delay(dip).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw.chain().tween_property(_coin, "rotation:z", 0.0, 0.10 * t) \
 		.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	await tw.finished
-	_tween = null
+	await _await_tween(tw, gen)
+	if _tween == tw:
+		_tween = null
 	if gen != _gen or not is_inside_tree():
 		return
 	_set_hop(total, dip, up, down, bounce)
@@ -379,16 +387,18 @@ func play(face: int, auto_hide: bool = false, speed: float = 1.0) -> void:
 		var hold := create_tween()
 		_tween = hold
 		hold.tween_interval(RESULT_HOLD_TIME * t)
-		await hold.finished
-		_tween = null
+		await _await_tween(hold, gen)
+		if _tween == hold:
+			_tween = null
 		if gen != _gen or not is_inside_tree():
 			return
 		var fade := create_tween()
 		_tween = fade
 		fade.tween_property(self, "modulate:a", 0.0, FADE_TIME * t) \
 			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-		await fade.finished
-		_tween = null
+		await _await_tween(fade, gen)
+		if _tween == fade:
+			_tween = null
 		if gen != _gen or not is_inside_tree():
 			return
 		_hide()

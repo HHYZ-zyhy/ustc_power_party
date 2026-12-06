@@ -155,8 +155,8 @@ func _snapshot_ctx(ctx: Dictionary) -> Dictionary:
 # 快照只带最近 HP_EVENT_MAX 条掉血/回血事件；seq 保持连续，界面按 seq 判断新事件。
 func _tail_events(events: Array) -> Array:
 	if events.size() <= HP_EVENT_MAX:
-		return events.duplicate()
-	return events.slice(events.size() - HP_EVENT_MAX).duplicate()
+		return events.duplicate(true)
+	return events.slice(events.size() - HP_EVENT_MAX).duplicate(true)
 
 func snapshot() -> Dictionary:
 	if players.size() != 2:
@@ -324,6 +324,9 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 		var value := int(value_v)
 		if value < 0 or (yc == "" and value > sides):
 			return false
+		# 未投掷的曜彩骰点数必须为 0；否则 AI/结算会把一颗“还没投”的骰当高点数用。
+		if yc != "" and face < 0 and value != 0:
+			return false
 		if yc != "" and face >= 0 and value != int(GameData.YAOCAI[yc].faces[face].points):
 			return false
 		specs_by_id[did] = {"sides": sides, "value": value, "yaocai": yc, "face": face}
@@ -349,6 +352,11 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 		var yc_name := str(sp.get("yc_name", ""))
 		if yc_name != "" and not GameData.YAOCAI.has(yc_name):
 			return false
+		var cfg_row: Dictionary = GameData.CHARACTERS[char_id]
+		if int(cfg_row.yc) == 0 and yc_name != "":
+			return false   # 无曜彩角色不能携带曜彩骰
+		if int(cfg_row.yc) > 0 and yc_name == "":
+			return false   # 有曜彩角色必须选一个曜彩骰（setup 同口径）
 		var dice_ids: Variant = sp.get("dice_ids", [])
 		var sel_ids: Variant = sp.get("sel_ids", [])
 		if typeof(dice_ids) != TYPE_ARRAY or typeof(sel_ids) != TYPE_ARRAY:
@@ -391,6 +399,15 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 		for f in SNAPSHOT_BOOL_FIELDS:
 			if sp.has(f) and typeof(sp[f]) != TYPE_BOOL:
 				return false
+		# 语义范围：HP 上限必须等于角色配置，当前 HP 在 [0, 上限]；
+		# 否则会出现永远打不死（hp<0）或超出条形的僵尸状态。
+		var hp_v := int(sp.get("hp", int(cfg_row.hp)))
+		var hp_max_v := int(sp.get("hp_max", int(cfg_row.hp)))
+		if hp_max_v != int(cfg_row.hp) or hp_v < 0 or hp_v > hp_max_v:
+			return false
+		var yc_uses_v := int(sp.get("yc_uses", 0))
+		if yc_uses_v < 0 or yc_uses_v > int(cfg_row.yc):
+			return false
 		player_src.append(sp)
 		player_chars.append(char_id)
 		player_ycs.append(yc_name)
@@ -406,6 +423,10 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 			if typeof(raw_id) != TYPE_INT:
 				return false
 			var sid := int(raw_id)
+			# sel 可以引用已被移出骰池的曜彩骰，但必须仍是快照里登记过的 Die；
+			# 未知 id 若拖到写入阶段才由 dice_by_id[...] 抛错，会破坏原子拒绝。
+			if not specs_by_id.has(sid):
+				return false
 			if seen_sel.has(sid):
 				return false
 			seen_sel[sid] = true
@@ -416,6 +437,21 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 			if sel_owner.has(sid):
 				return false
 			sel_owner[sid] = view_i
+
+	# 选骰表里不在本方正选骰池的骰，只允许是 round_close 后残留的本方曜彩骰；
+	# 普通骰凭空加入 sel 会直接参与 settle 的点数求和，必须拒绝。
+	for view_i in range(2):
+		var own_dice := {}
+		for raw_owned in player_dice_ids[view_i]:
+			own_dice[int(raw_owned)] = true
+		for raw_sel in player_sel_ids[view_i]:
+			var sel_id := int(raw_sel)
+			if own_dice.has(sel_id):
+				continue
+			var sel_spec: Dictionary = specs_by_id[sel_id]
+			var sel_yc := str(sel_spec.get("yaocai", ""))
+			if sel_yc == "" or sel_yc != str(player_ycs[view_i]):
+				return false
 
 	if typeof(src_stats[0]) != TYPE_DICTIONARY or typeof(src_stats[1]) != TYPE_DICTIONARY:
 		return false
@@ -469,6 +505,8 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 	# 事件的起点，跳号或倒序的坏包会让飘字重复或漏播。
 	var hits_total := int(data.get("hits_seq", raw_hits.size()))
 	var heals_total := int(data.get("heals_seq", raw_heals.size()))
+	if hits_total < 0 or heals_total < 0:
+		return false
 	if hits_total < raw_hits.size() or heals_total < raw_heals.size():
 		return false
 	for i in range(raw_hits.size()):
@@ -545,7 +583,13 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 				o = int(dice_owner[cid])
 			elif sel_owner.has(cid):
 				o = int(sel_owner[cid])
-			if o >= 0:
+			if o < 0:
+				# ctx 里不在任何骰池/选骰表的骰只能是 round_close 后残留的曜彩骰；
+				# 普通骰如果凭空出现会参与 eval_cond/点数求和，必须拒绝。
+				var cspec: Dictionary = specs_by_id[cid]
+				if str(cspec.get("yaocai", "")) == "":
+					return false
+			else:
 				if owner >= 0 and owner != o:
 					return false
 				owner = o
@@ -597,6 +641,17 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 	var ctx_d: Variant = _restore_ctx(data.get("ctx_d", {}), dice_by_id)
 	if ctx_a == null or ctx_d == null:
 		return false
+	# 视图置换必须连同攻/防上下文与最终攻防值一起换边：attacker 已翻转，
+	# 客机看到的 _ctx_a 必须是当前（镜像后）攻击方的上下文。
+	var out_atk := int(data.get("atk_value", 0))
+	var out_def := int(data.get("def_value", 0))
+	if view_idx == 1:
+		var swap_v := out_atk
+		out_atk = out_def
+		out_def = swap_v
+		var swap_ctx: Variant = ctx_a
+		ctx_a = ctx_d
+		ctx_d = swap_ctx
 	var new_stats: Array = [
 		(src_stats[view_idx] as Dictionary).duplicate(true),
 		(src_stats[1 - view_idx] as Dictionary).duplicate(true),
@@ -637,8 +692,8 @@ func restore_snapshot(data: Dictionary, view_idx: int = 0) -> bool:
 	round = maxi(1, int(data.get("round", 1)))
 	attacker = new_attacker
 	winner = new_winner
-	atk_value = int(data.get("atk_value", 0))
-	def_value = int(data.get("def_value", 0))
+	atk_value = out_atk
+	def_value = out_def
 	_settled = bool(data.get("_settled", false))
 	_closed = bool(data.get("_closed", false))
 	_ctx_a = ctx_a
@@ -687,6 +742,8 @@ func heal(p: Dictionary, n: int, idx: int = -1, kind: String = "heal") -> int:
 		if target >= 0:
 			heals_seq += 1
 			heals.append({"seq": heals_seq, "target": target, "amount": actual})
+			while heals.size() > HP_EVENT_MAX:
+				heals.pop_front()
 			_append_log("heal target player%d amount %d kind %s" % [target, actual, kind])
 	return actual
 
@@ -713,6 +770,8 @@ func damage(p: Dictionary, n: int, idx: int, dealer: int = -1, kind: String = ""
 	if actual > 0:
 		hits_seq += 1
 		hits.append({"seq": hits_seq, "target": idx, "amount": actual, "kind": kind})
+		while hits.size() > HP_EVENT_MAX:
+			hits.pop_front()
 		var log_kind: String = kind if kind != "" else "main"
 		var dealer_txt: String = "none" if dealer < 0 else "player%d" % dealer
 		_append_log("dmg dealer %s target player%d amount %d kind %s" % [
@@ -916,6 +975,8 @@ func yaocai_reason(idx: int, phase: String) -> String:
 
 func roll_yaocai(idx: int, phase: String) -> bool:
 	# 兜底：次数/本回合已投/使用条件/胜负任一不满足都不消耗、不入池
+	if _settled or _closed:
+		return false
 	if not yaocai_usable(idx, phase):
 		return false
 	var p: Dictionary = players[idx]
@@ -935,7 +996,7 @@ func rerolls_left(idx: int) -> int:
 	return players[idx].rerolls
 
 func do_reroll(idx: int, dice: Array) -> Array:
-	if not _valid_idx(idx) or winner >= 0 or idx != attacker:
+	if not _valid_idx(idx) or winner >= 0 or idx != attacker or _settled or _closed:
 		return []
 	var p: Dictionary = players[idx]
 	if not p.sel.is_empty():
@@ -1014,6 +1075,10 @@ func _enforce_mingding(p: Dictionary, sel: Array, count: int) -> Array:
 
 func commit_selection(idx: int, phase: String, sel_in: Array) -> bool:
 	if not _valid_idx(idx):
+		return false
+	# 回合已结算/已关闭后不再接受任何选骰：迟到的 commit 会绕过结算顺序，
+	# 在 settle 之后追加瞬伤/被动/攻防值，破坏权威快照与幂等边界。
+	if _settled or _closed:
 		return false
 	# 注：KO 后本入口仍接受提交（keywords `_t_ko_commit_stop` 用它验证“被击倒方 commit 不结算效果”），
 	# 但下方曜彩面/攻防被动/瞬伤等所有效果都由 winner<0 守卫跳过；不要误加入口级 KO 拒绝。
@@ -1136,7 +1201,7 @@ func round_open() -> void:
 	players[attacker].rerolls = 2
 
 func roll_phase(idx: int) -> void:
-	if not _valid_idx(idx) or winner >= 0:
+	if not _valid_idx(idx) or winner >= 0 or _settled or _closed:
 		return
 	var p: Dictionary = players[idx]
 	if p.rolled:

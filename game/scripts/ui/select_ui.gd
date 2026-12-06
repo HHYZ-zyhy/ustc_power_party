@@ -449,7 +449,8 @@ func _start_bg_drift() -> void:
 	var bg := get_node_or_null("Bg") as Control
 	if bg == null:
 		return
-	bg.pivot_offset = Vector2(960, 540)
+	bg.pivot_offset = bg.size * 0.5
+	bg.resized.connect(func() -> void: bg.pivot_offset = bg.size * 0.5)
 	var tw := create_tween().set_loops()
 	tw.tween_property(bg, "scale", Vector2(1.05, 1.05), 14.0).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw.tween_property(bg, "scale", Vector2(1.0, 1.0), 14.0).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)

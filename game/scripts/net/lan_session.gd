@@ -298,20 +298,22 @@ func _on_connection_failed() -> void:
 func _on_server_disconnected() -> void:
 	if not is_client() or _ended:
 		return
-	# 主机掉线时本端可能还停在暂停层：先解除暂停（paused=false）再走终局/断线流程。
-	_clear_pause_and_emit()
 	if finished:
 		# 对局结果已出、双方还在终局页时主机退出：只禁用“再来一局”，不再改胜负/计分。
 		_ended = true
 		last_end_reason = "主机已断开"
 		last_end_winner = -1
 		_shutdown_peer()
+		# finished 已为 true：UI 解除暂停时不会再补应用暂存的旧快照。
+		_clear_pause_and_emit()
 		_set_status("主机已断开")
 		session_ended.emit("主机已断开", -1)
 		peer_lost.emit("主机已断开")
 		return
 	# 断线方判负：主机掉线 = 客机胜（本地 winner=0）。大厅阶段尚未开局，
 	# 只结束联机、不判胜负/不计分。
+	# 先让 _end_for_disconnect 置 finished/game_active 再清暂停，避免 UI 在暂停解除时
+	# 把旧快照补应用回来，覆盖权威断线结果。
 	if game_active:
 		_end_for_disconnect("主机已断开，判主机负", 0)
 	else:
@@ -375,6 +377,14 @@ func _on_handshake_timeout() -> void:
 		multiplayer.multiplayer_peer.disconnect_peer(id)
 	_set_status("客机握手超时，已断开")
 
+# 客机本地不可恢复错误（连续快照恢复失败）：按断线收局并通知主机。
+# 主机看到 peer 断开后按既有规则判客机负，避免主机继续等到 60 秒超时、
+# 本地却已经显示“状态同步失败”的双方结果分裂。
+func abort_local_sync(reason: String) -> void:
+	if not is_client() or _ended or not game_active:
+		return
+	_end_for_disconnect(reason, 1)
+
 func _end_for_disconnect(reason: String, local_winner: int) -> void:
 	if _ended:
 		return
@@ -417,7 +427,7 @@ func status_text() -> String:
 func _rpc_hello(version: int, nick: String) -> void:
 	# 与其他主机 RPC 同口径：已开局/已结束的会话不再接受重复 HELLO，
 	# 否则异常客机重发握手会重置昵称并重播 peer_ready 与大厅广播。
-	if not is_host() or _ended or game_active or finished:
+	if not is_host() or _ended or game_active or finished or handshake_done:
 		return
 	var sender := multiplayer.get_remote_sender_id()
 	if sender <= 1 or sender != client_peer_id:
@@ -439,7 +449,7 @@ func _rpc_hello(version: int, nick: String) -> void:
 @rpc("authority", "call_remote", "reliable")
 func _rpc_hello_ack(version: int, host_nick: String, _client_index: int,
 		host_score: int, client_score: int) -> void:
-	if not is_client() or _ended or finished:
+	if not is_client() or _ended or finished or handshake_done:
 		return
 	if version != PROTOCOL_VERSION:
 		_reset_peer_after_failure()
@@ -1037,8 +1047,12 @@ func send_result(result: Dictionary) -> void:
 	if typeof(winner_v) != TYPE_INT:
 		return
 	var result_winner := int(winner_v)
-	# 结果已出：暂停层必须先解除，否则战绩页会被暂停面板盖住、双方停在暂停态。
-	_clear_pause_and_emit()
+	# 与客机 _rpc_result 同口径：非法 winner/reason 不能先把主机会话标成 finished，
+	# 否则客机拒收 RESULT，两边一个已结束、一个还在等。
+	if result_winner < -1 or result_winner > 1:
+		return
+	if typeof(payload.get("reason", "")) != TYPE_STRING:
+		return
 	if result_winner == 0:
 		host_wins += 1
 	elif result_winner == 1:
@@ -1048,6 +1062,9 @@ func send_result(result: Dictionary) -> void:
 	game_active = false
 	finished = true
 	latest_result = payload.duplicate(true)
+	# 结果已出：暂停层最后解除；先置 finished，让客机 UI 在 paused=false 回调里
+	# 看到会话已结束，不再补应用暂停期间暂存的旧快照。
+	_clear_pause_and_emit()
 	if client_peer_id != 0:
 		_rpc_result.rpc_id(client_peer_id, payload)
 	result_received.emit(payload)

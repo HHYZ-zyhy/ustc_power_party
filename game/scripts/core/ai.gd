@@ -133,7 +133,7 @@ func choose_selection(p: Dictionary, phase: String, count: int) -> Array:
 func _special_defense_selection(p: Dictionary, count: int) -> Array:
 	match str(p.char_id):
 		"nuclear":
-			return _nuclear_pick(p, count)       # 对子 → 瞬伤（攻防都生效）
+			return _nuclear_pick(p, count, "defense")  # 对子 → 瞬伤（攻防都生效，数值按阶段读取）
 	return _max_defense(p, count)
 
 # 通用防御：防御点数 + 防御被动/曜彩面价值；不用通用评分的 14 点封顶，
@@ -311,12 +311,12 @@ func _shaonian_pick(p: Dictionary) -> Array:
 			best = combo
 	return best
 
-# 核科学：攻击/防御都按「点数和 + 每对 3 点瞬伤」评组合，优先凑对子。
-func _nuclear_pick(p: Dictionary, count: int) -> Array:
+# 核科学：攻击/防御都按「点数和 + 每对瞬伤」评组合，优先凑对子。
+func _nuclear_pick(p: Dictionary, count: int, phase: String = "attack") -> Array:
 	var combos := _combos(p.dice, count)
 	if combos.is_empty():
 		return []
-	var per_pair := float(_passive_fx_n(p, "attack", "pairs_ge", "instant_per_pair"))
+	var per_pair := float(_passive_fx_n(p, phase, "pairs_ge", "instant_per_pair"))
 	var best: Array = combos[0]
 	var best_score := -1e9
 	var best_sum := -1

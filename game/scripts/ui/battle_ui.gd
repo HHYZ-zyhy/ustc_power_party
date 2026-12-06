@@ -243,6 +243,7 @@ var _status_sig: Array = [PackedInt64Array(), PackedInt64Array()]  # 状态栏�
 var _status_txt: Array[String] = ["", ""]
 var _badge_sig: Array = [PackedInt64Array(), PackedInt64Array()]   # 攻/防徽章签名（按玩家）
 var _fx_hint_cache := {}  # 效果词 -> [浅色 BBCode, 金色 BBCode]（固定词表，仅两态）
+var _die_text_cache := {} # die.id -> [签名, 悬停文本]（refresh 热路径不重复拼字符串）
 var _fx_hints_sig := PackedInt64Array()  # 骰下浅色提示的输入签名（选骰无关，可跨 refresh 复用）
 var _fx_hints_cached := {}               # 签名未变时直接返回；键为 Die 对象，签名含对象 instance id
 var _primary: ButtonStyles
@@ -890,7 +891,9 @@ func refresh() -> void:
 	_sync_yc_clickable(1, en)
 	_refresh_badges()
 	_autofill_mingding(me)
-	round_label.text = "回合 %d" % battle.round
+	var round_txt := "回合 %d" % battle.round
+	if round_label.text != round_txt:
+		round_label.text = round_txt
 	_sync_status_text(0, _status_text_cached(0, me))
 	_sync_status_text(1, _status_text_cached(1, en))
 	if _pause_request_pending and Time.get_ticks_msec() - _pause_request_ms > PAUSE_REQUEST_TIMEOUT_MS:
@@ -907,12 +910,22 @@ func refresh() -> void:
 	_flush_hp_events()
 
 func _refresh_hp(me: Dictionary, en: Dictionary) -> void:
-	player_hp.text = "HP %d/%d" % [me.hp, me.hp_max]
-	enemy_hp.text = "HP %d/%d" % [en.hp, en.hp_max]
-	player_hp_bar.max_value = maxi(1, me.hp_max)
-	player_hp_bar.value = me.hp
-	enemy_hp_bar.max_value = maxi(1, en.hp_max)
-	enemy_hp_bar.value = en.hp
+	var p_txt := "HP %d/%d" % [me.hp, me.hp_max]
+	var e_txt := "HP %d/%d" % [en.hp, en.hp_max]
+	if player_hp.text != p_txt:
+		player_hp.text = p_txt
+	if enemy_hp.text != e_txt:
+		enemy_hp.text = e_txt
+	var p_max := maxi(1, me.hp_max)
+	var e_max := maxi(1, en.hp_max)
+	if not is_equal_approx(player_hp_bar.max_value, float(p_max)):
+		player_hp_bar.max_value = p_max
+	if not is_equal_approx(player_hp_bar.value, float(me.hp)):
+		player_hp_bar.value = me.hp
+	if not is_equal_approx(enemy_hp_bar.max_value, float(e_max)):
+		enemy_hp_bar.max_value = e_max
+	if not is_equal_approx(enemy_hp_bar.value, float(en.hp)):
+		enemy_hp_bar.value = en.hp
 
 # 命定骰必须入选：人类阶段每次刷新都补齐（回合内骰池变化后也能自动带上）。
 func _autofill_mingding(me: Dictionary) -> void:
@@ -1150,8 +1163,12 @@ func _hold_committed_sum(view_idx: int, hold_sec: float = SUM_COMMIT_HOLD) -> bo
 	if not await _wait(hold_sec):
 		_sum_commit_hold_visible = false
 		return false
-	if not is_inside_tree():
+	if not is_inside_tree() or _lan_force_end:
 		return false
+	# 等待期间如果新阶段快照已经接管中心（例如 LAN 客机提交后立刻收到对手阶段），
+	# 不能把新阶段的 _active_idx 清成 -1，否则对手合计会一直不显示。
+	if _active_idx != view_idx:
+		return true
 	_sum_commit_hold_visible = false
 	_active_idx = -1
 	refresh()
@@ -1187,6 +1204,8 @@ func _enemy_live_dice() -> Array:
 	for d in battle.players[1].dice:
 		by_id[int(d.id)] = d
 	for raw_id in _enemy_live_ids:
+		if typeof(raw_id) != TYPE_INT:
+			return []
 		var d: Die = by_id.get(int(raw_id))
 		if d == null:
 			return []
@@ -1212,6 +1231,8 @@ func _on_lan_selection_preview(ids: Array, round_no: int, phase: String) -> void
 		by_id[int(d.id)] = true
 	var clean: Array = []
 	for raw_id in ids:
+		if typeof(raw_id) != TYPE_INT:
+			return
 		var id := int(raw_id)
 		if not by_id.has(id):
 			return
@@ -1288,7 +1309,7 @@ func _sync_dice_row(my_dice: Array, fx_hints: Dictionary, hint_pas: Array = []) 
 				lit_ctx = _lit_ctx(me, _sel, hint_pas)
 			lit = _die_hint_lit(me, d, _sel, hint_pas, lit_ctx)
 		v.set_hint(_dice_hint_bbcode(d, fx_hints, lit))
-		v.set_tooltip(_die_text(d))
+		v.set_tooltip(_die_text_cached(d))
 		# refresh 频率很高（每次点选）；顺序已正确时不要重复 move_child 触发容器重排
 		if v.get_index() != i:
 			dice_row.move_child(v, i)
@@ -1324,7 +1345,7 @@ func _sync_player_selected_row(shown: Array) -> void:
 		v.set_locked(false)
 		var lit: Dictionary = _die_hint_lit(battle.players[0], d, shown) if d.is_yaocai() else {}
 		v.set_hint(_dice_hint_bbcode(d, {}, lit))
-		v.set_tooltip(_die_text(d))
+		v.set_tooltip(_die_text_cached(d))
 	_prune_views(_player_views, player_dice, live)
 	var pos := 0
 	for d in shown:
@@ -1386,7 +1407,7 @@ func _sync_enemy_row(en: Dictionary, shown: Array) -> void:
 		v.set_locked(false)
 		var lit: Dictionary = _die_hint_lit(en, d, shown) if _en_committed and d.is_yaocai() else {}
 		v.set_hint(_dice_hint_bbcode(d, {}, lit))
-		v.set_tooltip(_die_text(d))
+		v.set_tooltip(_die_text_cached(d))
 	_prune_views(_enemy_views, enemy_dice, live)
 	var pos := 0
 	for d in shown:
@@ -1992,6 +2013,21 @@ func _die_text(d: Die) -> String:
 		return "%s\n未投掷" % _die_head(d)
 	return "%s\n%d" % [_die_head(d), d.value]
 
+# 悬停文本只取决于 value/sides/yaocai；骰行每次 refresh 都调用，按稳定 id 缓存，
+# 点数/骰型变化时签名失效。face（曜彩面号）不影响工具提示，不纳入签名。
+func _die_text_cached(d: Die) -> String:
+	var key := int(d.id)
+	var sig := key
+	sig = sig * 31 + int(d.value)
+	sig = sig * 31 + int(d.sides)
+	sig = sig * 31 + d.yaocai.hash()
+	var hit: Variant = _die_text_cache.get(key)
+	if typeof(hit) == TYPE_ARRAY and int((hit as Array)[0]) == sig:
+		return str((hit as Array)[1])
+	var txt := _die_text(d)
+	_die_text_cache[key] = [sig, txt]
+	return txt
+
 func _die_less(a: Die, b: Die) -> bool:
 	if a.value != b.value:
 		return a.value < b.value
@@ -2147,6 +2183,8 @@ func _lan_dice_by_ids(idx: int, ids: Array) -> Array:
 		by_id[int(d.id)] = d
 	var out: Array = []
 	for raw_id in ids:
+		if typeof(raw_id) != TYPE_INT:
+			return []
 		var id := int(raw_id)
 		if not by_id.has(id):
 			return []
@@ -2286,6 +2324,8 @@ func _lan_abort_pending_visuals() -> void:
 func _lan_ids_unique(ids: Array) -> bool:
 	var seen := {}
 	for raw_id in ids:
+		if typeof(raw_id) != TYPE_INT:
+			return false
 		var id := int(raw_id)
 		if seen.has(id):
 			return false
@@ -2606,6 +2646,9 @@ func _apply_net_snapshot(data: Dictionary, meta: Dictionary, _revision: int) -> 
 			_lan_end_reason = "状态同步失败（快照无效）"
 			_lan_force_end = true
 			_lan_abort_pending_visuals()
+			# 只置本地 UI 标志会让主机继续等到 60 秒超时；按断线收局，让主机立即判负。
+			if _lan != null and is_instance_valid(_lan) and not _lan_host:
+				_lan.abort_local_sync(_lan_end_reason)
 			push_error("battle_ui: 连续 3 份快照恢复失败，已中止联机对局")
 		return
 	_lan_restore_fails = 0
@@ -2666,8 +2709,16 @@ func _apply_net_snapshot(data: Dictionary, meta: Dictionary, _revision: int) -> 
 	if anim in LAN_ANIM_KINDS:
 		var raw_anim_idx := _meta_int(meta, "anim_idx", -1)
 		var raw_anim_ids: Variant = meta.get("anim_ids", [])
+		var anim_ids_ok := typeof(raw_anim_ids) == TYPE_ARRAY
+		if anim_ids_ok:
+			for raw_id in (raw_anim_ids as Array):
+				# 队列元素来自网络：非整数会在 _lan_dice_by_ids 的 int(raw_id) 处抛错，
+				# 中断客机编排协程并永久卡住。坏包直接跳过整段动画。
+				if typeof(raw_id) != TYPE_INT or int(raw_id) <= 0:
+					anim_ids_ok = false
+					break
 		if raw_anim_idx >= 0 and raw_anim_idx <= 1 \
-				and typeof(raw_anim_ids) == TYPE_ARRAY and not (raw_anim_ids as Array).is_empty():
+				and anim_ids_ok and not (raw_anim_ids as Array).is_empty():
 			# 只有确实排入动画时才隐藏中心合计；坏包不能把合计永久藏住
 			_set_sum_anim_hidden(true)
 			var view_anim_idx: int = _view_active_idx(raw_anim_idx)
@@ -2779,7 +2830,8 @@ func _stop_lan_ack_timer() -> void:
 
 # 主机迟迟没有 ACK（丢包 / 主机已离开等待）：只给提示，不解锁输入。
 func _on_lan_ack_wait_long() -> void:
-	if _lan == null or _lan_host or not _lan_action_pending or _lan_force_end or _paused:
+	if _lan == null or _lan_host or not _lan_action_pending or _lan_force_end \
+			or _paused or _lan_result_pending:
 		return
 	_lan_ack_hint_shown = true
 	info_label.text = "[center]正在等待主机确认…（网络较慢）[/center]"
@@ -2822,6 +2874,8 @@ func _on_lan_result(result: Dictionary) -> void:
 	if _lan == null or _lan_result_seen:
 		return
 	_force_unpause_for_end()
+	_stop_lan_ack_timer()
+	_lan_ack_hint_shown = false
 	_lan_result_seen = true
 	# 结果已定：不再显示选骰合计（客机还要等排队动画播完才收面板）
 	_set_sum_phase_hidden(true)
@@ -3103,16 +3157,28 @@ func _leave_pause_ui() -> void:
 	Engine.time_scale = _pause_prev_time_scale
 	if bgm != null:
 		bgm.stream_paused = false
-	# 暂停期间被暂存的主机快照：恢复后补应用一次（终局/断线后不再补，避免盖掉结算）。
+	# 暂停期间被暂存的主机快照：恢复后补应用一次。终局/断线/会话已结束时不要补：
+	# 旧快照可能带 winner/round，会在收局途中覆盖权威结果或重播过期演出。
 	if not _lan_paused_snapshot.is_empty():
 		var snap: Dictionary = _lan_paused_snapshot
 		_lan_paused_snapshot = {}
 		if _lan != null and is_instance_valid(_lan) and not _lan_host and not _lan_force_end \
+				and _lan.game_active and not _lan.finished \
 				and battle != null and battle.winner < 0 and not summary_view.visible:
 			_apply_net_snapshot(snap["data"], snap["meta"], int(snap["revision"]))
+	# ACK 提示 Timer 是 ignore_time_scale 的，暂停期间照常到期；handler 因 _paused 直接返回
+	# 后不会自动重启。恢复时若动作仍 pending 且尚未提示，重新挂一次兜底计时。
+	if _lan != null and is_instance_valid(_lan) and not _lan_host and not _lan_force_end \
+			and _lan.game_active and not _lan.finished and _lan_action_pending \
+			and not _lan_ack_hint_shown:
+		_start_lan_ack_timer()
 
 func _force_unpause_for_end() -> void:
 	# 终局/断线/超时到达时，暂停层不能把战绩页永远盖住；恢复时间轴后再展示结算。
+	# 客机可能还在等主机确认暂停（pending），也要一并作废，避免 5 秒计时在结算页上刷新 UI。
+	_pause_request_pending = false
+	_pause_request_gen += 1
+	_lan_paused_snapshot = {}
 	if _paused:
 		_leave_pause_ui()
 	elif pause_layer != null:
@@ -3210,6 +3276,13 @@ func _on_pause_resume() -> void:
 		# 就算对端会话此刻不在暂停态也不能单方面解除暂停层。
 		_pause_ready_local = true
 		_lan.send_pause_ready()
+		# 会话层在未连接/未握手时会静默拒绝发送；此时必须回滚本地 ready，
+		# 否则按钮永久停在“等待对方…”且无法重试。
+		var accepted: bool = _lan.pause_client_ready if _lan.is_client() else _lan.pause_host_ready
+		if _paused and not accepted:
+			_pause_ready_local = false
+			_update_pause_ui()
+			return
 		_update_pause_ui()
 		return
 	_leave_pause_ui()

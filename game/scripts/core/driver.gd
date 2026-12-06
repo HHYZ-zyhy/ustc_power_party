@@ -21,7 +21,11 @@ static func run_round(battle: Battle, ctrls: Array) -> Dictionary:
 				var picks: Array = ctrls[idx].choose_reroll(p)
 				if picks.is_empty():
 					break
-				battle.do_reroll(idx, picks)
+				var actual: Array = battle.do_reroll(idx, picks)
+				# 自定义控制器可能返回过期/对方的骰子；do_reroll 拒绝时不能原地重试，
+				# 否则 rerolls 永不减少、无头模拟会卡死。
+				if actual.is_empty():
+					break
 		var count: int = battle.selection_count(idx, phase)
 		var sel: Array = ctrls[idx].choose_selection(p, phase, count)
 		if not battle.commit_selection(idx, phase, sel):
